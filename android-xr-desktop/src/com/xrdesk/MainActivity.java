@@ -1,48 +1,36 @@
 package com.xrdesk;
 
 import android.app.Activity;
-import android.app.ActivityOptions;
+import android.app.ActivityManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.graphics.Bitmap;
-import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.view.Gravity;
+import android.widget.FrameLayout;
 import android.hardware.display.DisplayManager;
-import android.media.Image;
-import android.media.ImageReader;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.HandlerThread;
-import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
-import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.util.LinkedList;
 
 /**
  * Phone side = touchpad + control panel.
  *
- * Glasses side = GlassesPresentation rendering an in-memory 1080x1920 VirtualDisplay
- * that hosts TestDesktopActivity, plus our software cursor. Clicks are injected into
- * the virtual display through XrInputService (AccessibilityService + setDisplayId).
- *
- * Touchpad gestures (phone):
- *   1 finger drag  -> move cursor
- *   1 finger tap   -> click
- *   1 finger hold  -> long press
- *   2 finger tap   -> Back (in the app on the glasses)
- *   2 finger up    -> Home (XR desktop / app grid)
- *   2 finger down  -> switch to the previous app (MRU)
- *   3 finger swipe -> cycle through launched apps
+ * Glasses side = Android apps on the external display, with touch gestures
+ * and a cursor provided by XrInputService.
  *
  * Can be driven from adb for verification:
  *   adb shell am broadcast -a com.xrdesk.CMD --es cmd move --ei dx 40 --ei dy -30
@@ -54,64 +42,98 @@ public class MainActivity extends Activity {
     private static final String TAG = XrInputService.TAG;
     private static final String ACTION_CMD = "com.xrdesk.CMD";
     private static final float SENSITIVITY = 1.8f;
+    private static final long THIRD_FINGER_GRACE_MS = 140;
 
-    private VirtualScreen screen;
-    private GlassesPresentation presentation;
-    private HandlerThread frameThread;
-    private Handler frameHandler;
+    private final PadTrace padTrace = new PadTrace();
+    private WorkspaceSession session;
+    private DisplayManager displays;
+    private boolean deskRequested;
     private int targetDisplayId = -1;
     private int dispW = 1920;
     private int dispH = 1080;
 
-    private float cursorX = VirtualScreen.W / 2f;
-    private float cursorY = VirtualScreen.H / 2f;
+    private float cursorX = dispW / 2f;
+    private float cursorY = dispH / 2f;
 
     private float lastX, lastY, downX, downY;
-    private long downTime;
     private boolean moved;
-
-    // multi-finger gesture bookkeeping
+    private int touchSlop;
+    private int doubleTapSlop;
+    private long multitouchStarted;
     private int maxPointers;
-    private float gestureStartX, gestureStartY;
-    private boolean gestureSwiped;
-    private final float[] lastCentroid = new float[2];
+    private final float[] centroid = new float[2];
+    private boolean multiMoved;
+    private boolean multiEnded;
+    private boolean twoFingerTapMoved;
+    private float initialSpanX, initialSpanY;
+    private static final int THREE_HORIZONTAL = 1;
+    private static final int THREE_VERTICAL = 2;
+    private int gestureAxis;
+    private int gestureDirection;
+    private int pageDirection;
+    private boolean drawerGesture;
+    private boolean draggingAppPage;
+    private float gestureCursorX, gestureCursorY;
+    private boolean verticalScroll;
+    private float scrollX, scrollY;
 
-    // most-recently-used app packages, shared with DesktopActivity (same process)
-    static final LinkedList<String> MRU = new LinkedList<>();
+    private boolean tapPending;
+    private float tapX, tapY;
+    private boolean secondTap;
+    private XrInputService.TouchStroke touchStroke;
 
     private TextView statusView;
+    private Button connectionButton;
+    private Button desktopButton;
     private View touchpad;
 
     private final Handler ui = new Handler();
+    private final Runnable singleTap = new Runnable() {
+        @Override
+        public void run() {
+            commitPendingTap();
+        }
+    };
+    private final Runnable beginDrag = new Runnable() {
+        @Override
+        public void run() {
+            if (secondTap && maxPointers == 1 && touchStroke == null) {
+                touchStroke = beginTouch(cursorX, cursorY);
+            }
+        }
+    };
 
-    private final ImageReader.OnImageAvailableListener frameListener =
-            new ImageReader.OnImageAvailableListener() {
-                public void onImageAvailable(ImageReader r) {
-                    Image img;
-                    try {
-                        img = r.acquireLatestImage();
-                    } catch (Exception e) {
-                        return;
-                    }
-                    if (img == null) return;
-                    final Bitmap bmp = VirtualScreen.toBitmap(img);
-                    img.close();
-                    if (presentation == null) {
-                        bmp.recycle();
-                        return;
-                    }
-                    final GlassesPresentation.ScreenView v = presentation.screenView();
-                    if (v == null) {
-                        bmp.recycle();
-                        return;
-                    }
-                    v.post(new Runnable() {
-                        public void run() {
-                            v.setFrame(bmp);
-                        }
-                    });
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override
+        public void onDisplayAdded(int id) {
+            if (!deskRequested || targetDisplayId >= 0 || findGlasses() == null) return;
+            // Android can bring a different phone task forward when removing the
+            // external display. Restore the phone controls for this XR session.
+            if (getDisplay() != null && getDisplay().getDisplayId() == Display.DEFAULT_DISPLAY) {
+                try {
+                    getSystemService(ActivityManager.class).moveTaskToFront(getTaskId(),
+                            ActivityManager.MOVE_TASK_NO_USER_ACTION);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Unable to restore phone controls", e);
                 }
-            };
+            }
+            startDesk();
+        }
+
+        @Override
+        public void onDisplayRemoved(int id) {
+            if (id == targetDisplayId) {
+                detachDesk();
+                status("副屏已断开，等待重新连接");
+            }
+        }
+
+        @Override
+        public void onDisplayChanged(int id) {
+            Display display = displays.getDisplay(id);
+            if (id == targetDisplayId && display != null) updateDisplaySize(display);
+        }
+    };
 
     private final BroadcastReceiver cmdReceiver = new BroadcastReceiver() {
         @Override
@@ -119,7 +141,8 @@ public class MainActivity extends Activity {
             String cmd = intent.getStringExtra("cmd");
             if (cmd == null) return;
             Log.i(TAG, "CMD " + cmd);
-            if ("start".equals(cmd)) startDesk();
+            if ("pad_trace".equals(cmd)) padTrace.setEnabled(intent.getBooleanExtra("enabled", true));
+            else if ("start".equals(cmd)) startDesk();
             else if ("stop".equals(cmd)) stopDesk();
             else if ("desk".equals(cmd)) bringDesktop();
             else if ("click".equals(cmd)) doClick();
@@ -141,6 +164,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ViewConfiguration config = ViewConfiguration.get(this);
+        touchSlop = config.getScaledTouchSlop();
+        doubleTapSlop = config.getScaledDoubleTapSlop();
+        session = WorkspaceSession.get(this);
+        displays = getSystemService(DisplayManager.class);
+        displays.registerDisplayListener(displayListener, ui);
         buildUi();
 
         IntentFilter f = new IntentFilter(ACTION_CMD);
@@ -152,263 +181,497 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        refreshControls();
+    }
+
+    @Override
+    protected void onPause() {
+        resetPad();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         try {
             unregisterReceiver(cmdReceiver);
         } catch (Exception ignored) {
         }
+        displays.unregisterDisplayListener(displayListener);
         stopDesk();
     }
 
     // ---- UI ------------------------------------------------------------------
 
     private void buildUi() {
+        int background = 0xff0d131b;
+        getWindow().setStatusBarColor(background);
+        getWindow().setNavigationBarColor(background);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
+        root.setPadding(dp(14), dp(8), dp(14), dp(8));
+        root.setBackgroundColor(background);
 
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(actButton("启动", new Runnable() {
-            public void run() { startDesk(); }
-        }));
-        row1.addView(actButton("停止", new Runnable() {
-            public void run() { stopDesk(); }
-        }));
-        row1.addView(actButton("无障碍", new Runnable() {
+        statusView = label("", 13, 0xffa6b8ca);
+        statusView.setPadding(0, 0, 0, 0);
+        statusView.setMaxLines(1);
+        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+
+
+        LinearLayout actions = new LinearLayout(this);
+        Button settings = action("无障碍", 0xff202c3a, 0xffd8e4ef, new Runnable() {
+            @Override
             public void run() {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
             }
-        }));
-        root.addView(row1);
-
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.addView(actButton("桌面", new Runnable() {
-            public void run() { bringDesktop(); }
-        }));
-        row2.addView(actButton("Back", new Runnable() {
-            public void run() { handleBack(); }
-        }));
-        row2.addView(actButton("点击", new Runnable() {
-            public void run() { doClick(); }
-        }));
-        row2.addView(actButton("长按", new Runnable() {
-            public void run() { doLongPress(); }
-        }));
-        root.addView(row2);
-
-        LinearLayout row3 = new LinearLayout(this);
-        row3.setOrientation(LinearLayout.HORIZONTAL);
-        row3.addView(actButton("列表上翻", new Runnable() {
-            public void run() { scroll(true); }
-        }));
-        row3.addView(actButton("列表下翻", new Runnable() {
-            public void run() { scroll(false); }
-        }));
-        row3.addView(actButton("切换应用", new Runnable() {
-            public void run() { cycleApp(-1); }
-        }));
-        root.addView(row3);
-
-        statusView = new TextView(this);
-        statusView.setTextSize(13f);
-        statusView.setTextColor(Color.DKGRAY);
-        statusView.setPadding(16, 16, 16, 16);
-        statusView.setText("未启动。先开无障碍，再点“启动”。\n触摸板：单指点击/拖动，双指轻点=返回，双指上滑=桌面，双指下滑/三指滑=切应用。");
-        root.addView(statusView);
-
-        touchpad = new View(this);
-        touchpad.setBackgroundColor(Color.parseColor("#1A1F26"));
-        touchpad.setOnTouchListener(new View.OnTouchListener() {
-            public boolean onTouch(View v, MotionEvent e) {
-                return onPadTouch(e);
+        });
+        connectionButton = action("连接眼镜", 0xff73d3c8, 0xff122527, new Runnable() {
+            @Override
+            public void run() {
+                if (deskRequested) stopDesk();
+                else startDesk();
             }
         });
-        root.addView(touchpad, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        desktopButton = action("打开桌面", 0xff202c3a, 0xffedf3f9, new Runnable() {
+            @Override
+            public void run() {
+                bringDesktop();
+            }
+        });
+        actions.addView(connectionButton, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams desktopSize = new LinearLayout.LayoutParams(0, dp(48), 1);
+        desktopSize.setMarginStart(dp(6));
+        actions.addView(desktopButton, desktopSize);
+        LinearLayout.LayoutParams settingsSize = new LinearLayout.LayoutParams(0, dp(48), 1);
+        settingsSize.setMarginStart(dp(6));
+        actions.addView(settings, settingsSize);
+        root.addView(actions);
+
+        TextView gestures = label("单指移动、轻点，轻点后按住可拖动\n双指滚动或翻页，轻点返回\n三指上下开合桌面，左右切换工作区",
+                12, 0xffa6b8ca);
+        gestures.setPadding(dp(2), dp(10), dp(2), dp(10));
+        gestures.setLineSpacing(dp(3), 1);
+        gestures.setVisibility(View.GONE);
+        LinearLayout details = new LinearLayout(this);
+        details.setGravity(Gravity.CENTER_VERTICAL);
+        details.addView(statusView, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView help = label("手势说明 ▾", 12, 0xffa6b8ca);
+        help.setGravity(Gravity.CENTER);
+        help.setPadding(dp(8), 0, dp(4), 0);
+        help.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                boolean expand = gestures.getVisibility() != View.VISIBLE;
+                gestures.setVisibility(expand ? View.VISIBLE : View.GONE);
+                help.setText(expand ? "手势说明 ▴" : "手势说明 ▾");
+            }
+        });
+        details.addView(help, new LinearLayout.LayoutParams(-2, dp(44)));
+        root.addView(details);
+        root.addView(gestures);
+
+        FrameLayout pad = new FrameLayout(this);
+        touchpad = pad;
+        pad.setContentDescription("XR 触控板");
+        pad.setBackground(surface(0xff17202c, 22, 0xff314255));
+        TextView padLabel = label("触控板", 17, 0xff8298af);
+        padLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        pad.addView(padLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        pad.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View view, MotionEvent event) {
+                return onPadTouch(event);
+            }
+        });
+        root.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
 
         setContentView(root);
+        refreshControls();
     }
 
-    private Button actButton(String text, final Runnable action) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
+    private TextView label(String text, int size, int color) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private Button action(String title, int background, int textColor, final Runnable action) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setPadding(dp(4), 0, dp(4), 0);
+        button.setMaxLines(1);
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        button.setText(title);
+        button.setTextColor(textColor);
+        button.setStateListAnimator(null);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff),
+                surface(background, 14, 0), null));
+        button.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
                 action.run();
             }
         });
-        return b;
+        return button;
+    }
+
+    private GradientDrawable surface(int fill, int radius, int stroke) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(fill);
+        background.setCornerRadius(dp(radius));
+        if (stroke != 0) background.setStroke(dp(1), stroke);
+        return background;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void refreshControls() {
+        boolean connected = targetDisplayId >= 0;
+        boolean inputReady = XrInputService.get() != null;
+        connectionButton.setText(connected ? "断开连接" : deskRequested ? "取消连接" : "连接眼镜");
+        desktopButton.setEnabled(connected);
+        desktopButton.setAlpha(connected ? 1f : 0.5f);
+        if (!inputReady) statusView.setText("请先启用 XR Desk 无障碍服务");
+        else if (connected) statusView.setText("眼镜已连接  ·  " + dispW + " × " + dispH);
+        else statusView.setText(deskRequested ? "等待眼镜连接…" : "眼镜未连接");
     }
 
     private boolean onPadTouch(MotionEvent e) {
+        padTrace.record(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                lastX = e.getX(0);
-                lastY = e.getY(0);
-                downX = lastX;
-                downY = lastY;
-                downTime = SystemClock.uptimeMillis();
-                moved = false;
-                gestureSwiped = false;
+                if (XrInputService.get() != null) XrInputService.get().cancelPendingBack();
+                lastX = downX = e.getX();
+                lastY = downY = e.getY();
                 maxPointers = 1;
-                return true;
+                moved = false;
+                multiMoved = false;
+                multiEnded = false;
+                twoFingerTapMoved = false;
+                gestureAxis = 0;
+                gestureDirection = 0;
+                pageDirection = 0;
+                draggingAppPage = false;
+                drawerGesture = session.isDrawerVisible();
+                secondTap = tapPending
+                        && Math.hypot(downX - tapX, downY - tapY) <= doubleTapSlop;
+                if (secondTap) {
+                    ui.removeCallbacks(singleTap);
+                    ui.postDelayed(beginDrag, ViewConfiguration.getTapTimeout());
+                } else {
+                    commitPendingTap();
+                }
+                break;
             case MotionEvent.ACTION_POINTER_DOWN:
-                if (maxPointers < 2) {
-                    centroid(e, lastCentroid);
-                    gestureStartX = lastCentroid[0];
-                    gestureStartY = lastCentroid[1];
+                // Once scrolling starts, keep that gesture until its fingers lift.
+                if (multiEnded || (maxPointers == 2 && multiMoved)) {
+                    if (padTrace.isActive()) {
+                        padTrace.mark(e.getEventTime(), multiEnded ? "finger_after_lift"
+                                : "finger_after_two_finger_commit");
+                    }
+                    break;
                 }
-                maxPointers = Math.max(maxPointers, e.getPointerCount());
-                moved = true;                    // never treat multi-touch as a click
-                return true;
-            case MotionEvent.ACTION_MOVE: {
-                if (e.getPointerCount() >= 2) {
-                    centroid(e, lastCentroid);
-                    float gx = lastCentroid[0] - gestureStartX;
-                    float gy = lastCentroid[1] - gestureStartY;
-                    if (Math.abs(gx) + Math.abs(gy) > 40f) gestureSwiped = true;
-                    moved = true;
-                    return true;
+                if (secondTap) {
+                    ui.removeCallbacks(beginDrag);
+                    finishTouch();
+                    tapPending = false;
+                    secondTap = false;
                 }
-                float dx = e.getX(0) - lastX;
-                float dy = e.getY(0) - lastY;
-                lastX = e.getX(0);
-                lastY = e.getY(0);
-                if (maxPointers == 1
-                        && Math.abs(e.getX(0) - downX) + Math.abs(e.getY(0) - downY) > 24) {
-                    moved = true;
+                if (e.getPointerCount() > maxPointers) {
+                    maxPointers = e.getPointerCount();
+                    if (maxPointers > 3) session.finishWorkspaceDrag(false);
+                    readCentroid(e);
+                    lastX = downX = centroid[0];
+                    lastY = downY = centroid[1];
+                    multitouchStarted = e.getEventTime();
+                    if (maxPointers == 2) {
+                        gestureCursorX = cursorX;
+                        gestureCursorY = cursorY;
+                        initialSpanX = e.getX(1) - e.getX(0);
+                        initialSpanY = e.getY(1) - e.getY(0);
+                    }
                 }
+                break;
+            case MotionEvent.ACTION_MOVE:
                 if (maxPointers == 1) {
-                    moveBy(dx * SENSITIVITY, dy * SENSITIVITY);
+                    moveSingleFinger(e);
+                } else if (!multiEnded && e.getPointerCount() == maxPointers) {
+                    moveMultipleFingers(e);
                 }
-                return true;
-            }
+                break;
             case MotionEvent.ACTION_POINTER_UP:
-                // Snap the end point to the centroid of the remaining pointers.
-                centroidExcept(e, e.getActionIndex(), lastCentroid);
-                return true;
-            case MotionEvent.ACTION_UP:
-                if (maxPointers >= 2) {
-                    if (gestureSwiped) handleMultiGesture(maxPointers);
-                    else handleMultiTap(maxPointers);
-                } else if (!moved && SystemClock.uptimeMillis() - downTime < 400) {
-                    doClick();
+                if (!multiEnded && (e.getPointerCount() == maxPointers || multiMoved)) {
+                    if (e.getPointerCount() == maxPointers) moveMultipleFingers(e);
+                    multiEnded = true;
+                    finishTouch();
                 }
-                return true;
+                break;
+            case MotionEvent.ACTION_UP:
+                if (padTrace.isActive()) {
+                    padTrace.finish("used=" + maxPointers + " axis=" + threeFingerAxis()
+                            + " direction=" + gestureDirection + " twoFingerCommitted=" + multiMoved
+                            + " drawerVisible=" + session.isDrawerVisible()
+                            + " transitioning=" + session.isTransitioning() + " display=" + targetDisplayId);
+                }
+                ui.removeCallbacks(beginDrag);
+                if (maxPointers == 1) {
+                    finishSingleFinger(e);
+                } else if (maxPointers == 2 && !multiMoved && !twoFingerTapMoved
+                        && e.getEventTime() - multitouchStarted < ViewConfiguration.getLongPressTimeout()) {
+                    handleBack();
+                } else if (maxPointers == 2 && (pageDirection != 0 || draggingAppPage) && drawerGesture) {
+                    session.finishHorizontalGesture(gestureCursorX, gestureCursorY, pageDirection, draggingAppPage);
+                    draggingAppPage = false;
+                } else if (maxPointers == 3) {
+                    boolean handled = session.finishWorkspaceDrag(gestureDirection != 0);
+                    if (!handled && gestureDirection != 0) {
+                        if (gestureAxis == THREE_VERTICAL) {
+                            if (gestureDirection > 0) bringDesktop();
+                            else if (session.isDrawerVisible()) session.dismissDrawer();
+                        } else {
+                            cycleApp(gestureDirection);
+                        }
+                    }
+                }
+                finishTouch();
+                secondTap = false;
+                maxPointers = 0;
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                padTrace.finish("cancelled_by_input_dispatch used=" + maxPointers);
+                resetPad();
+                break;
             default:
-                return true;
+                break;
+        }
+        return true;
+    }
+
+    private void moveSingleFinger(MotionEvent e) {
+        float x = e.getX();
+        float y = e.getY();
+        if (!moved && Math.hypot(x - downX, y - downY) <= touchSlop) return;
+        if (!moved && secondTap) {
+            ui.removeCallbacks(beginDrag);
+            tapPending = false;
+            if (touchStroke == null) touchStroke = beginTouch(cursorX, cursorY);
+        }
+        moved = true;
+        moveBy((x - lastX) * SENSITIVITY, (y - lastY) * SENSITIVITY);
+        lastX = x;
+        lastY = y;
+        if (touchStroke != null) touchStroke.move(cursorX, cursorY);
+    }
+
+    private void finishSingleFinger(MotionEvent e) {
+        if (secondTap) {
+            tapPending = false;
+            if (!moved && touchStroke == null
+                    && e.getEventTime() - e.getDownTime() < ViewConfiguration.getTapTimeout()) {
+                XrInputService svc = XrInputService.get();
+                if (svc != null && targetDisplayId >= 0 && !session.isTransitioning()) {
+                    svc.doubleTap(targetDisplayId, cursorX, cursorY);
+                }
+            }
+        } else if (!moved
+                && Math.hypot(e.getX() - downX, e.getY() - downY) <= touchSlop
+                && e.getEventTime() - e.getDownTime() < ViewConfiguration.getLongPressTimeout()) {
+            tapX = e.getX();
+            tapY = e.getY();
+            tapPending = true;
+            ui.postDelayed(singleTap, ViewConfiguration.getDoubleTapTimeout());
         }
     }
 
-    private static void centroid(MotionEvent e, float[] out) {
-        float sx = 0f, sy = 0f;
-        int n = e.getPointerCount();
-        for (int i = 0; i < n; i++) {
-            sx += e.getX(i);
-            sy += e.getY(i);
+    private void readCentroid(MotionEvent e) {
+        float x = 0;
+        float y = 0;
+        int count = e.getPointerCount();
+        for (int i = 0; i < count; i++) {
+            x += e.getX(i);
+            y += e.getY(i);
         }
-        out[0] = sx / n;
-        out[1] = sy / n;
+        centroid[0] = x / count;
+        centroid[1] = y / count;
     }
 
-    private static void centroidExcept(MotionEvent e, int skip, float[] out) {
-        float sx = 0f, sy = 0f;
-        int n = 0;
-        for (int i = 0; i < e.getPointerCount(); i++) {
-            if (i == skip) continue;
-            sx += e.getX(i);
-            sy += e.getY(i);
-            n++;
-        }
-        if (n == 0) return;
-        out[0] = sx / n;
-        out[1] = sy / n;
+    private String threeFingerAxis() {
+        if (gestureAxis == THREE_VERTICAL) return "vertical";
+        if (gestureAxis == THREE_HORIZONTAL) return "horizontal";
+        return "none";
     }
 
-    /** A multi-finger gesture that moved. lastCentroid holds the last movement point. */
-    private void handleMultiGesture(int fingers) {
-        float dx = lastCentroid[0] - gestureStartX;
-        float dy = lastCentroid[1] - gestureStartY;
-        float ax = Math.abs(dx), ay = Math.abs(dy);
-
-        if (fingers >= 3) {
-            cycleApp(dx < 0 ? -1 : 1);       // 3-finger swipe left/right = cycle apps
+    private void moveMultipleFingers(MotionEvent e) {
+        readCentroid(e);
+        float dx = centroid[0] - downX;
+        float dy = centroid[1] - downY;
+        if (maxPointers == 3) {
+            float ax = Math.abs(dx);
+            float ay = Math.abs(dy);
+            if (gestureAxis == 0) {
+                if (dy < -touchSlop && ay >= ax * 0.85f) {
+                    gestureAxis = THREE_VERTICAL;
+                } else if (ax > touchSlop && ax > ay * 1.25f) {
+                    gestureAxis = THREE_HORIZONTAL;
+                } else if (dy > touchSlop && ay > ax * 1.25f) {
+                    gestureAxis = THREE_VERTICAL;
+                }
+            }
+            if (padTrace.isActive() && e.getActionMasked() == MotionEvent.ACTION_POINTER_UP) {
+                padTrace.mark(e.getEventTime(), "threeFingerRelease dx=" + Math.round(dx)
+                        + " dy=" + Math.round(dy) + " touchSlop=" + touchSlop);
+            }
+            float displacement = gestureAxis == THREE_HORIZONTAL ? dx : dy;
+            int distance = gestureAxis == THREE_VERTICAL && dy < 0 ? 2 * touchSlop : 4 * touchSlop;
+            gestureDirection = gestureAxis == 0 || Math.abs(displacement) <= distance
+                    ? 0 : displacement < 0 ? 1 : -1;
+            if (gestureAxis != 0) {
+                boolean horizontal = gestureAxis == THREE_HORIZONTAL;
+                float travel = horizontal ? touchpad.getWidth() : touchpad.getHeight();
+                session.dragWorkspace(horizontal, -displacement / Math.max(1f, travel * (horizontal ? 0.65f : 0.4f)));
+            }
             return;
         }
-        // two fingers
-        if (ay >= ax) {
-            if (dy < 0) bringDesktop();      // up = Home / XR desktop
-            else cycleApp(-1);               // down = previous app
+        if (maxPointers != 2) return;
+        float spanDeltaX = e.getX(1) - e.getX(0) - initialSpanX;
+        float spanDeltaY = e.getY(1) - e.getY(0) - initialSpanY;
+        float translation = (float) Math.hypot(dx, dy);
+        float spanChange = (float) Math.hypot(spanDeltaX, spanDeltaY);
+        twoFingerTapMoved |= translation > touchSlop || spanChange > 2 * touchSlop;
+        if (!multiMoved) {
+            if (translation <= 2 * touchSlop || spanChange >= 2 * translation) return;
+            // Leave time for the third finger before committing a continuous two-finger stroke.
+            if (e.getActionMasked() == MotionEvent.ACTION_MOVE
+                    && e.getEventTime() - multitouchStarted < THIRD_FINGER_GRACE_MS) return;
+            if (padTrace.isActive()) {
+                padTrace.mark(e.getEventTime(), "twoFingerCommit secondFingerAge="
+                        + (e.getEventTime() - multitouchStarted) + "ms");
+            }
+            multiMoved = true;
+            verticalScroll = Math.abs(dy) >= Math.abs(dx);
+            if (!drawerGesture) {
+                scrollX = clamp(cursorX, 0, dispW - 1);
+                scrollY = clamp(cursorY, 0, dispH - 1);
+                touchStroke = beginTouch(scrollX, scrollY);
+            }
+        }
+        if (drawerGesture) {
+            if (!verticalScroll) {
+                pageDirection = Math.abs(dx) <= 2 * touchSlop ? 0 : dx < 0 ? 1 : -1;
+                float progress = dx / Math.max(1f, touchpad.getWidth() * 0.65f);
+                draggingAppPage |= session.dragAppPage(gestureCursorX, gestureCursorY, progress);
+            }
+            return;
+        }
+        if (verticalScroll) {
+            scrollY = clamp(scrollY + (centroid[1] - lastY) * SENSITIVITY, 0, dispH - 1);
         } else {
-            if (dx < 0) handleBack();        // left = Back
-            else bringDesktop();             // right = Home
+            scrollX = clamp(scrollX + (centroid[0] - lastX) * SENSITIVITY, 0, dispW - 1);
+        }
+        lastX = centroid[0];
+        lastY = centroid[1];
+        if (touchStroke != null) touchStroke.move(scrollX, scrollY);
+    }
+
+    private XrInputService.TouchStroke beginTouch(float x, float y) {
+        if (session.isTransitioning()) return null;
+        XrInputService svc = XrInputService.get();
+        if (svc == null || targetDisplayId < 0) {
+            status("无障碍未开启或未启动");
+            return null;
+        }
+        return svc.beginTouch(targetDisplayId, x, y);
+    }
+
+    private void finishTouch() {
+        if (touchStroke != null) {
+            touchStroke.finish();
+            touchStroke = null;
         }
     }
 
-    /** A multi-finger tap (no movement). */
-    private void handleMultiTap(int fingers) {
-        if (fingers >= 3) {
-            status("三指轻点");
-        } else {
-            handleBack();                    // 2-finger tap = Back
+    private void commitPendingTap() {
+        ui.removeCallbacks(singleTap);
+        if (tapPending) {
+            tapPending = false;
+            doClick();
         }
+    }
+
+    private void resetPad() {
+        padTrace.finish("touchpad_reset");
+        if (session != null) session.finishWorkspaceDrag(false);
+        if (draggingAppPage) {
+            session.finishHorizontalGesture(gestureCursorX, gestureCursorY, 0, true);
+            draggingAppPage = false;
+        }
+        ui.removeCallbacks(singleTap);
+        ui.removeCallbacks(beginDrag);
+        tapPending = false;
+        secondTap = false;
+        maxPointers = 0;
+        finishTouch();
     }
 
     // ---- actions -------------------------------------------------------------
 
     private void startDesk() {
-        if (screen != null) {
-            status("已在运行 (virtual display=" + screen.getDisplayId() + ")");
-            return;
-        }
+        deskRequested = true;
         Display glasses = findGlasses();
         if (glasses == null) {
-            status("未找到眼镜外接屏（DP 没连上？）");
+            status("未找到眼镜外接屏，等待连接");
             return;
         }
         targetDisplayId = glasses.getDisplayId();
-
-        android.graphics.Point sz = new android.graphics.Point();
-        glasses.getRealSize(sz);
-        dispW = sz.x;
-        dispH = sz.y;
+        updateDisplaySize(glasses);
         cursorX = dispW / 2f;
         cursorY = dispH / 2f;
-
+        session.attachDisplay(targetDisplayId);
         bringDesktop();
         updateCursor();
-        status("已启动到眼镜屏 display=" + targetDisplayId + " " + dispW + "x" + dispH
-                + "  accessibility=" + (XrInputService.get() != null));
+        status("已启动到眼镜屏 " + targetDisplayId + " · " + dispW + "×" + dispH);
+    }
+
+    private void updateDisplaySize(Display display) {
+        android.graphics.Point size = new android.graphics.Point();
+        display.getRealSize(size);
+        dispW = size.x;
+        dispH = size.y;
+        setCursor(cursorX, cursorY);
     }
 
     private void stopDesk() {
-        if (presentation != null) {
-            presentation.dismiss();
-            presentation = null;
+        deskRequested = false;
+        detachDesk();
+    }
+
+    private void detachDesk() {
+        resetPad();
+        XrInputService svc = XrInputService.get();
+        if (svc != null) {
+            svc.cancelPendingBack();
+            if (targetDisplayId >= 0 && svc.cursorDisplayId() == targetDisplayId) svc.hideCursor();
         }
-        if (screen != null) {
-            screen.release();
-            screen = null;
-        }
-        if (frameThread != null) {
-            frameThread.quitSafely();
-            frameThread = null;
-            frameHandler = null;
-        }
+        targetDisplayId = -1;
+        session.stop();
+        refreshControls();
     }
 
     private void doClick() {
+        if (session.isTransitioning()) return;
         XrInputService svc = XrInputService.get();
         if (svc == null) {
             status("无障碍服务未开启");
             return;
         }
         if (targetDisplayId < 0) {
-            status("请先点“启动”");
+            status("请先点“连接眼镜”");
             return;
         }
         boolean ok = svc.tap(targetDisplayId, cursorX, cursorY);
@@ -417,6 +680,7 @@ public class MainActivity extends Activity {
     }
 
     private void doLongPress() {
+        if (session.isTransitioning()) return;
         XrInputService svc = XrInputService.get();
         if (svc == null || targetDisplayId < 0) {
             status("无障碍未开启或未启动");
@@ -428,104 +692,41 @@ public class MainActivity extends Activity {
 
     private void bringDesktop() {
         if (targetDisplayId < 0) {
-            status("请先点“启动”");
+            status("请先点“连接眼镜”");
             return;
         }
-        try {
-            ActivityOptions opts = ActivityOptions.makeBasic();
-            opts.setLaunchDisplayId(targetDisplayId);
-            Intent i = new Intent(this, DesktopActivity.class);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-            startActivity(i, opts.toBundle());
-        } catch (Exception e) {
-            Log.e(TAG, "bringDesktop failed", e);
-            status("显示桌面失败: " + e.getMessage());
-        }
+        session.openDrawer();
     }
 
     private void launchApp(String pkg) {
-        if (pkg == null) return;
         if (targetDisplayId < 0) {
-            status("请先点“启动”");
+            status("请先点“连接眼镜”");
             return;
         }
-        Intent li = getPackageManager().getLaunchIntentForPackage(pkg);
-        if (li == null) {
-            status("找不到 " + pkg + " 的启动入口");
-            return;
-        }
-        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        ActivityOptions opts = ActivityOptions.makeBasic();
-        opts.setLaunchDisplayId(targetDisplayId);
-        try {
-            startActivity(li, opts.toBundle());
-            noteAppLaunched(pkg);
-            status("已把 " + pkg + " 启动到 display=" + targetDisplayId);
-        } catch (Exception e) {
-            Log.e(TAG, "launchApp failed", e);
-            status("启动 " + pkg + " 到眼镜屏失败: " + e.getMessage());
-        }
+        session.launch(pkg);
     }
 
-    /** Records an app launch so the touchpad can cycle back to it. Same process as DesktopActivity. */
-    static void noteAppLaunched(String pkg) {
-        if (pkg == null) return;
-        synchronized (MRU) {
-            MRU.remove(pkg);
-            MRU.addFirst(pkg);
-            while (MRU.size() > 10) MRU.removeLast();
-        }
+    private void cycleApp(int direction) {
+        session.step(direction);
     }
 
-    /** Cycle to the previous (dir<0) or next (dir>0) launched app on the glasses. */
-    private void cycleApp(int dir) {
-        if (targetDisplayId < 0) {
-            status("请先点“启动”");
-            return;
-        }
-        String pkg;
-        synchronized (MRU) {
-            if (MRU.size() < 2) {
-                status("没有其他已启动应用，回到桌面");
-                bringDesktop();
-                return;
-            }
-            pkg = dir < 0 ? MRU.get(1) : MRU.get(MRU.size() - 1);
-        }
-        launchApp(pkg);
-    }
-
-    /** In-app Back on the glasses: display-targeted injection, not the phone's global back. */
     private void handleBack() {
+        if (session.isTransitioning()) return;
+        if (session.isDrawerVisible()) {
+            session.dismissDrawer();
+            return;
+        }
         XrInputService svc = XrInputService.get();
         if (svc == null) {
             status("无障碍服务未开启");
-            return;
+        } else if (targetDisplayId < 0) {
+            status("请先点“连接眼镜”");
+        } else {
+            boolean accepted = svc.back(targetDisplayId, dispW, dispH);
+            status("返回 · " + (accepted ? "已派发" : "发送失败"));
         }
-        if (targetDisplayId < 0) {
-            status("请先点“启动”");
-            return;
-        }
-        if (targetDisplayId == Display.DEFAULT_DISPLAY) {
-            status("back(default) -> " + svc.globalBack());
-            return;
-        }
-        status("back(display=" + targetDisplayId + ") -> "
-                + svc.back(targetDisplayId, dispW, dispH));
     }
 
-    private void scroll(boolean up) {
-        XrInputService svc = XrInputService.get();
-        if (svc == null || targetDisplayId < 0) {
-            status("无障碍未开启或未启动");
-            return;
-        }
-        float cx = dispW / 2f;
-        float y1 = up ? dispH * 0.3f : dispH * 0.7f;
-        float y2 = up ? dispH * 0.7f : dispH * 0.3f;
-        boolean ok = svc.swipe(targetDisplayId, cx, y1, cx, y2, 300);
-        status("scroll " + (up ? "up" : "down") + " -> " + ok);
-    }
 
     private void global(int which) {
         XrInputService svc = XrInputService.get();
@@ -539,14 +740,14 @@ public class MainActivity extends Activity {
     }
 
     private void moveBy(float dx, float dy) {
-        cursorX = clamp(cursorX + dx, 0, dispW);
-        cursorY = clamp(cursorY + dy, 0, dispH);
+        cursorX = clamp(cursorX + dx, 0, dispW - 1);
+        cursorY = clamp(cursorY + dy, 0, dispH - 1);
         updateCursor();
     }
 
     private void setCursor(float x, float y) {
-        cursorX = clamp(x, 0, dispW);
-        cursorY = clamp(y, 0, dispH);
+        cursorX = clamp(x, 0, dispW - 1);
+        cursorY = clamp(y, 0, dispH - 1);
         updateCursor();
     }
 
@@ -563,15 +764,13 @@ public class MainActivity extends Activity {
         Log.i(TAG, msg);
         ui.post(new Runnable() {
             public void run() {
-                statusView.setText(msg
-                        + "\n光标 (" + (int) cursorX + "," + (int) cursorY + ")");
+                refreshControls();
             }
         });
     }
 
     private Display findGlasses() {
-        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
-        for (Display d : dm.getDisplays()) {
+        for (Display d : displays.getDisplays()) {
             if (d.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
             if ((d.getFlags() & Display.FLAG_PRESENTATION) != 0) return d;
         }

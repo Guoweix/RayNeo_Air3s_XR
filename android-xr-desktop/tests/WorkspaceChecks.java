@@ -1,0 +1,549 @@
+package com.xrdesk;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.view.Display;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public final class WorkspaceChecks extends Instrumentation {
+    private static final String PREFIX = "com.xrdesk.test.";
+    private UiAutomation automation;
+    private WorkspaceSession session;
+    private int glasses;
+    private boolean workspaceGesturesOnly;
+    private long downTime;
+    private float pointerX;
+    private float pointerY;
+
+    @Override
+    public void onCreate(Bundle args) {
+        super.onCreate(args);
+        workspaceGesturesOnly = args != null && "true".equals(args.getString("workspaceGesturesOnly"));
+        start();
+    }
+
+    @Override
+    public void onStart() {
+        Bundle result = new Bundle();
+        try {
+            automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            AccessibilityServiceInfo info = automation.getServiceInfo();
+            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            automation.setServiceInfo(info);
+            session = onMain(() -> WorkspaceSession.get(getTargetContext()));
+            startActivitySync(new Intent(Intent.ACTION_MAIN)
+                    .setClassName("com.xrdesk", "com.xrdesk.MainActivity")
+                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            String enabled = shell("settings get secure enabled_accessibility_services").trim();
+            ArrayList<String> services = new ArrayList<>(Arrays.asList(enabled.split(":")));
+            services.remove("com.xrdesk/.XrInputService");
+            services.remove("null");
+            services.remove("");
+            shell("settings put secure enabled_accessibility_services '" + String.join(":", services) + "'");
+            services.add("com.xrdesk/.XrInputService");
+            shell("settings put secure enabled_accessibility_services " + String.join(":", services));
+            shell("settings put secure accessibility_enabled 1");
+            await("accessibility service", () -> XrInputService.get() != null);
+            glasses = secondaryDisplay();
+            require(glasses > 0, "No simulated secondary display found");
+            command("start", null);
+            await("drawer on secondary display", this::drawerVisible);
+            awaitNode(glasses, "下一页");
+            if (workspaceGesturesOnly) {
+                checkInteractiveWorkspaces();
+                result.putString("stream", "\nXR Desk emulator checks passed.\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+
+            cursor(950, 770);
+            swipe(2, -180, 0);
+            await("double swipe advances the app page", () -> onMain(() -> session.page()) == 1);
+            swipe(2, 180, 0);
+            await("double swipe returns to the first page", () -> onMain(() -> session.page()) == 0);
+            passed("two-finger app paging");
+
+            launchFromGrid("XR Alpha");
+            int alpha = activeTask("alpha");
+            int phoneAlpha = launchPhoneAlpha();
+            require(alpha != phoneAlpha, "Main display reused the XR task");
+            require(taskOnDisplay(alpha, glasses), "XR Alpha moved away from the glasses");
+            click(glasses, "Enter detail");
+            awaitNode(glasses, "Detail XR Alpha");
+
+            Rect seek = awaitNode(glasses, "XR progress");
+            drag(seek.left + seek.width() / 4, seek.centerY(), 155, 0);
+            await("continuous drag changes progress", () -> progress() > 55);
+            Rect target = awaitNode(glasses, "XR drag target");
+            drag(target.centerX() - 45, target.centerY(), 125, 700);
+            awaitNode(glasses, "Held drag complete");
+            passed("continuous and held drag");
+
+            Rect scroll = awaitNode(glasses, "XR scroll list");
+            cursor(scroll.centerX(), scroll.centerY());
+            swipe(2, 0, -210);
+            awaitNode(glasses, "XR scroll moved");
+            phoneOrigin(0, 0);
+            begin(2);
+            send(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    2, 0, 0);
+            send(MotionEvent.ACTION_UP, 1, 0, 0);
+            await("two-finger back returns to the app root", () ->
+                    findNode(glasses, "Home XR Alpha") != null
+                    && findNode(glasses, "Detail XR Alpha") == null);
+            automation.waitForIdle(350, 4000);
+            click(glasses, "Enter detail");
+            awaitNode(glasses, "Detail XR Alpha");
+            passed("two-finger app scroll and back");
+
+            swipe(3, 0, -205);
+            await("three-finger up opens drawer", this::drawerVisible);
+            swipe(3, 0, 205);
+            await("three-finger down resumes the selected workspace", () -> !drawerVisible()
+                    && findNode(glasses, "Detail XR Alpha") != null);
+            swipe(3, 0, -205);
+            await("drawer reopened", this::drawerVisible);
+            launchFromGrid("XR Bravo");
+            int bravo = activeTask("bravo");
+            click(glasses, "Enter detail");
+            awaitNode(glasses, "Detail XR Bravo");
+            swipe(3, 0, -205);
+            await("drawer before third app", this::drawerVisible);
+            launchFromGrid("XR Charlie");
+            int charlie = activeTask("charlie");
+            click(glasses, "Enter detail");
+            awaitNode(glasses, "Detail XR Charlie");
+            swipe(3, 0, -205);
+            await("drawer with three cards", this::drawerVisible);
+            requireOrder("alpha", "bravo", "charlie");
+
+            Rect first = awaitNode(glasses, "关闭 XR Alpha");
+            Rect last = awaitNode(glasses, "关闭 XR Charlie");
+            drag(first.centerX() - 55, first.centerY() + 65,
+                    last.centerX() - first.centerX(), 0);
+            await("drag changes the card order", () -> order().equals(Arrays.asList("bravo", "charlie", "alpha")));
+            swipe(3, 0, 205);
+            awaitNode(glasses, "Detail XR Charlie");
+            swipe(3, -205, 0);
+            awaitNode(glasses, "Detail XR Alpha");
+            swipe(3, -205, 0);
+            awaitNode(glasses, "Detail XR Alpha");
+            swipe(3, 205, 0);
+            awaitNode(glasses, "Detail XR Charlie");
+            swipe(3, 205, 0);
+            awaitNode(glasses, "Detail XR Bravo");
+            require(taskOnDisplay(bravo, glasses) && taskOnDisplay(charlie, glasses),
+                    "Switching changed the assigned display");
+            require(findNode(0, "XR 触控板") != null, "Phone touchpad is no longer visible");
+            passed("reorder, directional switching, and preservation of app pages");
+
+            swipe(3, 0, -205);
+            await("drawer before reuse", this::drawerVisible);
+            launchFromGrid("XR Alpha");
+            require(activeTask("alpha") == alpha, "The app grid created a duplicate task");
+            awaitNode(glasses, "Detail XR Alpha");
+
+            swipe(3, 0, -205);
+            await("drawer before closing", this::drawerVisible);
+            click(glasses, "关闭 XR Bravo");
+            await("background task is removed", () -> !taskOnDisplay(bravo, glasses));
+            requireOrder("charlie", "alpha");
+            require(current().equals("alpha"), "Closing a background card changed the selection");
+            click(glasses, "关闭 XR Alpha");
+            await("current task is removed", () -> !taskOnDisplay(alpha, glasses));
+            requireOrder("charlie");
+            require(current().equals("charlie"), "Closing the current workspace did not select its neighbor");
+            require(taskOnDisplay(phoneAlpha, 0), "Closing XR Alpha removed the phone task");
+            require(launchPhoneAlpha() == phoneAlpha, "Phone app did not resume its original task");
+            click(glasses, "关闭 XR Charlie");
+            await("last task is removed", () -> !taskOnDisplay(charlie, glasses));
+            requireOrder();
+            require(drawerVisible(), "Closing the last workspace left the drawer");
+            passed("real task closure and main-display isolation");
+
+            selectAppPage("XR Escape");
+            click(glasses, "XR Escape");
+            awaitNode(glasses, "该应用需要独立任务，无法作为可关闭的工作区");
+            requireOrder();
+            require(!shell("dumpsys activity activities").contains(PREFIX + "escape/com.xrdesk.fixture"),
+                    "An incompatible app launched into an unmanaged task");
+            passed("singleTask compatibility reporting");
+
+            sendStatus(Activity.RESULT_OK, bundle("XRDESK_REPLUG_REMOVE\n"));
+            await("synthetic unplug", () -> secondaryDisplay() == Display.INVALID_DISPLAY);
+            sendStatus(Activity.RESULT_OK, bundle("XRDESK_REPLUG_ADD\n"));
+            await("synthetic replug", () -> secondaryDisplay() > 0 && drawerVisible());
+            glasses = secondaryDisplay();
+            awaitNode(glasses, "下一页");
+            awaitNode(0, "XR 触控板");
+            int pageAfterReconnect = onMain(() -> session.page());
+            cursor(950, 770);
+            swipe(2, pageAfterReconnect == 0 ? -180 : 180, 0);
+            await("touchpad input after reconnect", () -> onMain(() -> session.page()) != pageAfterReconnect);
+            passed("display disconnect and reconnect");
+
+            result.putString("stream", "\nXR Desk emulator checks passed.\n");
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable failure) {
+            android.util.Log.e("XRDeskChecks", "Emulator check failed", failure);
+            result.putString("stream", "\n" + android.util.Log.getStackTraceString(failure));
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private void checkInteractiveWorkspaces() throws Exception {
+        launchFromGrid("XR Alpha");
+        beginWorkspacePreview(0, -200);
+        require(!drawerVisible(), "The drawer opened before release");
+        send(MotionEvent.ACTION_CANCEL, 3, 0, -200);
+        await("cancelled preview settles", () -> onMain(() -> !session.isTransitioning()));
+        require(!drawerVisible() && current().equals("alpha"), "Cancel changed the active workspace");
+
+        beginWorkspacePreview(0, -200);
+        releaseWorkspacePreview(0, -200);
+        await("up commits after release", () -> drawerVisible() && onMain(() -> !session.isTransitioning()));
+        beginWorkspacePreview(0, 170);
+        require(drawerVisible(), "The drawer closed before release");
+        releaseWorkspacePreview(0, 170);
+        await("down commits after release", () -> !drawerVisible() && onMain(() -> !session.isTransitioning()));
+
+        swipe(3, 0, -200);
+        await("drawer reopened", this::drawerVisible);
+        launchFromGrid("XR Bravo");
+        beginWorkspacePreview(180, 0);
+        require(current().equals("bravo"), "The previous workspace activated before release");
+        releaseWorkspacePreview(180, 0);
+        await("right commits after release",
+                () -> current().equals("alpha") && onMain(() -> !session.isTransitioning()));
+        beginWorkspacePreview(-180, 0);
+        require(current().equals("alpha"), "The next workspace activated before release");
+        releaseWorkspacePreview(-180, 0);
+        await("left commits after release",
+                () -> current().equals("bravo") && onMain(() -> !session.isTransitioning()));
+        passed("three-finger previews before release, cancellation and four committed directions");
+    }
+
+    private void beginWorkspacePreview(int dx, int dy) throws Exception {
+        phoneOrigin(dx, dy);
+        begin(3);
+        send(MotionEvent.ACTION_MOVE, 3, dx / 2f, dy / 2f);
+        await("visible workspace preview with fingers held", () -> onMain(() -> session.isWorkspacePreviewVisible()));
+        send(MotionEvent.ACTION_MOVE, 3, dx, dy);
+    }
+
+    private void releaseWorkspacePreview(int dx, int dy) {
+        send(MotionEvent.ACTION_POINTER_UP | (2 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3, dx, dy);
+        send(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, dx, dy);
+        send(MotionEvent.ACTION_UP, 1, dx, dy);
+    }
+
+    private int launchPhoneAlpha() throws Exception {
+        shell("am start -W --display 0 -n " + PREFIX
+                + "alpha/com.xrdesk.fixture.FixtureActivity");
+        String activity = shell("dumpsys activity activities");
+        Matcher found = Pattern.compile("ActivityRecord\\{[^\\n]*" + Pattern.quote(PREFIX)
+                + "alpha/com.xrdesk.fixture.FixtureActivity t(\\d+)\\}").matcher(displayDump(activity, 0));
+        require(found.find(), "Independent phone task did not launch");
+        awaitNode(0, "Home XR Alpha");
+        int task = Integer.parseInt(found.group(1));
+        shell("am start -W --display 0 -n com.xrdesk/.MainActivity");
+        awaitNode(0, "XR 触控板");
+        return task;
+    }
+
+    private void launchFromGrid(String label) throws Exception {
+        selectAppPage(label);
+        click(glasses, label);
+        await("app launch " + label, () -> !drawerVisible()
+                && (findNode(glasses, "Home " + label) != null
+                || findNode(glasses, "Detail " + label) != null));
+    }
+
+    private void selectAppPage(String label) throws Exception {
+        await("drawer ready for input", () -> onMain(() -> session.isDrawerVisible() && !session.isTransitioning()));
+        awaitNode(glasses, "应用");
+        if (findGridNode(label) != null) return;
+        int direction = onMain(() -> session.page()) == 0 ? 1 : -1;
+        int prior = onMain(() -> session.page());
+        cursor(950, 770);
+        swipe(2, direction * -180, 0);
+        await("app page changed for " + label, () -> onMain(() -> session.page()) != prior);
+        await("app icon " + label, () -> findGridNode(label) != null);
+    }
+
+    private AccessibilityNodeInfo findGridNode(String label) {
+        return findNode(glasses, label, 410);
+    }
+
+    private float progress() {
+        AccessibilityNodeInfo node = findNode(glasses, "XR progress");
+        return node == null || node.getRangeInfo() == null ? 0 : node.getRangeInfo().getCurrent();
+    }
+
+    private void click(int display, String label) throws Exception {
+        if (display != Display.DEFAULT_DISPLAY) {
+            await("workspace transition complete", () -> onMain(() -> !session.isTransitioning()));
+        }
+        // A window can report visible nodes before its transition has settled their screen bounds.
+        automation.waitForIdle(350, 4000);
+        Rect target;
+        if (label.startsWith("XR ") && !label.equals("XR 触控板")) {
+            await("grid item " + label, () -> findGridNode(label) != null);
+            target = new Rect();
+            findGridNode(label).getBoundsInScreen(target);
+        } else {
+            target = awaitNode(display, label);
+        }
+        cursor(target.centerX(), target.centerY());
+        phoneOrigin(0, 0);
+        tapPhone();
+        SystemClock.sleep(410);
+    }
+
+    private void drag(int x, int y, int dx, int hold) throws Exception {
+        cursor(x, y);
+        int phoneDx = Math.round(dx / 1.8f);
+        phoneOrigin(phoneDx, 0);
+        tapPhone();
+        SystemClock.sleep(45);
+        begin(1);
+        SystemClock.sleep(hold);
+        for (int step = 1; step <= 15; step++) {
+            send(MotionEvent.ACTION_MOVE, 1, phoneDx * step / 15f, 0);
+            SystemClock.sleep(23);
+        }
+        send(MotionEvent.ACTION_UP, 1, phoneDx, 0);
+        SystemClock.sleep(200);
+    }
+
+    private void swipe(int count, int dx, int dy) throws Exception {
+        phoneOrigin(dx, dy);
+        begin(count);
+        for (int step = 1; step <= 12; step++) {
+            send(MotionEvent.ACTION_MOVE, count, dx * step / 12f, dy * step / 12f);
+            SystemClock.sleep(16);
+        }
+        for (int i = count - 1; i > 0; i--) {
+            send(MotionEvent.ACTION_POINTER_UP | (i << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    i + 1, dx, dy);
+        }
+        send(MotionEvent.ACTION_UP, 1, dx, dy);
+    }
+
+    private void tapPhone() {
+        begin(1);
+        SystemClock.sleep(30);
+        send(MotionEvent.ACTION_UP, 1, 0, 0);
+    }
+
+    private void phoneOrigin(int dx, int dy) throws Exception {
+        Rect pad = awaitNode(0, "XR 触控板");
+        pointerX = pad.centerX() - dx / 2f;
+        pointerY = pad.top + pad.height() * 0.72f - dy / 2f;
+    }
+
+    private void begin(int count) {
+        downTime = SystemClock.uptimeMillis();
+        send(MotionEvent.ACTION_DOWN, 1, 0, 0);
+        for (int i = 1; i < count; i++) {
+            send(MotionEvent.ACTION_POINTER_DOWN | (i << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    i + 1, 0, 0);
+        }
+    }
+
+    private void send(int action, int count, float dx, float dy) {
+        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[count];
+        MotionEvent.PointerCoords[] points = new MotionEvent.PointerCoords[count];
+        for (int i = 0; i < count; i++) {
+            properties[i] = new MotionEvent.PointerProperties();
+            properties[i].id = i;
+            properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            points[i] = new MotionEvent.PointerCoords();
+            points[i].x = pointerX + i * 44 + dx;
+            points[i].y = pointerY + dy;
+            points[i].pressure = 1;
+            points[i].size = 0.12f;
+        }
+        MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action,
+                count, properties, points, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, Display.DEFAULT_DISPLAY, 0, 0);
+        try {
+            require(automation.injectInputEvent(event, true), "MotionEvent injection failed");
+        } finally {
+            event.recycle();
+        }
+    }
+
+    private boolean drawerVisible() {
+        return onMain(() -> session.isDrawerVisible());
+    }
+
+    private String current() {
+        return onMain(() -> session.current() == null ? "" : session.current().pkg.substring(PREFIX.length()));
+    }
+
+    private int activeTask(String fixture) throws Exception {
+        await("active workspace " + fixture, () -> fixture.equals(current()));
+        int id = onMain(() -> session.current().taskId);
+        require(taskOnDisplay(id, glasses), "Task " + id + " is missing from the glasses display");
+        return id;
+    }
+
+    private List<String> order() {
+        return onMain(() -> {
+            ArrayList<String> labels = new ArrayList<>();
+            for (WorkspaceSession.Workspace item : session.snapshot()) {
+                labels.add(item.pkg.substring(PREFIX.length()));
+            }
+            return labels;
+        });
+    }
+
+    private void requireOrder(String... expected) {
+        List<String> actual = order();
+        require(actual.equals(Arrays.asList(expected)), "Unexpected workspace order " + actual);
+    }
+
+    private int secondaryDisplay() {
+        DisplayManager displayManager = getTargetContext().getSystemService(DisplayManager.class);
+        for (Display display : displayManager.getDisplays()) {
+            if (display.getDisplayId() > 0 && (display.getFlags() & Display.FLAG_PRESENTATION) != 0) {
+                return display.getDisplayId();
+            }
+        }
+        return Display.INVALID_DISPLAY;
+    }
+
+    private Rect awaitNode(int display, String label) throws Exception {
+        Rect bounds = new Rect();
+        await("visible " + label + " on display " + display, () -> {
+            AccessibilityNodeInfo node = findNode(display, label);
+            if (node == null) return false;
+            node.getBoundsInScreen(bounds);
+            return !bounds.isEmpty();
+        });
+        return bounds;
+    }
+
+    private AccessibilityNodeInfo findNode(int display, String label) {
+        return findNode(display, label, 0);
+    }
+
+    private AccessibilityNodeInfo findNode(int display, String label, int minTop) {
+        List<AccessibilityWindowInfo> windows = automation.getWindowsOnAllDisplays().get(display);
+        if (windows == null) return null;
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            AccessibilityNodeInfo match = findNode(window.getRoot(), label, minTop);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findNode(AccessibilityNodeInfo root, String label, int minTop) {
+        if (root == null || !root.isVisibleToUser()) return null;
+        if (label.contentEquals(root.getText() == null ? "" : root.getText())
+                || label.contentEquals(root.getContentDescription() == null ? "" : root.getContentDescription())) {
+            Rect bounds = new Rect();
+            root.getBoundsInScreen(bounds);
+            if (!bounds.isEmpty() && bounds.top >= minTop) return root;
+        }
+        for (int i = 0; i < root.getChildCount(); i++) {
+            AccessibilityNodeInfo match = findNode(root.getChild(i), label, minTop);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
+    private void cursor(int x, int y) {
+        Context context = getTargetContext();
+        context.sendBroadcast(new Intent("com.xrdesk.CMD").setPackage(context.getPackageName())
+                .putExtra("cmd", "cursor").putExtra("x", x).putExtra("y", y));
+        SystemClock.sleep(100);
+    }
+
+    private void command(String name, String pkg) {
+        Context context = getTargetContext();
+        context.sendBroadcast(new Intent("com.xrdesk.CMD").setPackage(context.getPackageName())
+                .putExtra("cmd", name).putExtra("pkg", pkg));
+    }
+
+    private boolean taskOnDisplay(int id, int display) throws IOException {
+        return Pattern.compile("Task\\{[^\\n]* #" + id + "\\b")
+                .matcher(displayDump(shell("dumpsys activity activities"), display)).find();
+    }
+
+    private static String displayDump(String dump, int display) {
+        String marker = "Display #" + display + " (activities from top to bottom)";
+        int start = dump.indexOf(marker);
+        if (start < 0) return "";
+        int end = dump.indexOf("\nDisplay #", start + marker.length());
+        return dump.substring(start, end < 0 ? dump.length() : end);
+    }
+
+    private String shell(String command) throws IOException {
+        ParcelFileDescriptor fd = automation.executeShellCommand(command);
+        try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(fd);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int size;
+            while ((size = input.read(buffer)) != -1) output.write(buffer, 0, size);
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private <T> T onMain(Supplier<T> task) {
+        AtomicReference<T> value = new AtomicReference<>();
+        runOnMainSync(() -> value.set(task.get()));
+        return value.get();
+    }
+
+    private interface Check {
+        boolean ready() throws Exception;
+    }
+
+    private void await(String message, Check check) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 9000;
+        while (!check.ready()) {
+            require(SystemClock.uptimeMillis() < deadline, "Timed out: " + message);
+            SystemClock.sleep(100);
+        }
+    }
+
+    private void passed(String description) {
+        sendStatus(Activity.RESULT_OK, bundle("PASS " + description + "\n"));
+    }
+
+    private Bundle bundle(String message) {
+        Bundle result = new Bundle();
+        result.putString("stream", message);
+        return result;
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# End-to-end XR Desk checks on the named local AVD.
+set -euo pipefail
+
+PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
+SDK="${ANDROID_HOME:-$HOME/Android/sdk}"
+if [[ -n "${JAVA_HOME:-}" ]]; then
+    export PATH="$JAVA_HOME/bin:$PATH"
+fi
+ADB="$SDK/platform-tools/adb"
+BT="$SDK/build-tools/35.0.0"
+JAR="$SDK/platforms/android-35/android.jar"
+SERIAL="${XRDESK_EMULATOR_SERIAL:-emulator-5554}"
+AVD="$("$ADB" -s "$SERIAL" emu avd name | tr -d '\r' | head -1)"
+if [[ "$SERIAL" != emulator-* || "$AVD" != XRDesk_API34 ]]; then
+    echo "Expected XRDesk_API34 on $SERIAL" >&2
+    exit 1
+fi
+
+device() {
+    "$ADB" -s "$SERIAL" "$@"
+}
+
+bash "$PROJECT/build.sh"
+OUT="$PROJECT/build/emulator-tests"
+mkdir -p "$OUT"
+sign() {
+    "$BT/apksigner" sign --ks "$PROJECT/debug.keystore" --ks-pass pass:android \
+        --key-pass pass:android --out "$2" "$1"
+}
+
+compile() {
+    local dir="$1" classpath="$2" source="$3"
+    mkdir -p "$dir/classes" "$dir/dex"
+    javac -source 8 -target 8 -classpath "$classpath" \
+        -d "$dir/classes" "$source"
+    mapfile -t classes < <(find "$dir/classes" -name '*.class')
+    "$BT/d8" --lib "$JAR" --min-api 30 --output "$dir/dex" "${classes[@]}"
+}
+
+package_test() {
+    local manifest="$1" dex="$2" name="$3"
+    local unsigned="$OUT/$name-unsigned.apk"
+    "$BT/aapt2" link --manifest "$manifest" -I "$JAR" -o "$unsigned"
+    (cd "$dex" && zip -q "$unsigned" classes.dex)
+    sign "$unsigned" "$OUT/$name.apk"
+    device install -r "$OUT/$name.apk"
+}
+
+compile "$OUT/fixture" "$JAR" "$PROJECT/tests/FixtureActivity.java"
+# Fill a 40-slot desktop page so the paging checks still exercise two pages.
+fixtures=(alpha bravo charlie escape)
+for i in {01..26}; do fixtures+=("overflow$i"); done
+for fixture in "${fixtures[@]}"; do
+    label="XR ${fixture^}"
+    if [[ "$fixture" == overflow* ]]; then label="ZZ Test ${fixture#overflow}"; fi
+    mode=standard
+    if [[ "$fixture" == escape ]]; then mode=singleTask; fi
+    cat > "$OUT/$fixture.xml" <<MANIFEST
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdesk.test.$fixture">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+    <application android:label="$label" android:icon="@android:drawable/ic_menu_view">
+        <activity android:name="com.xrdesk.fixture.FixtureActivity"
+            android:exported="true" android:launchMode="$mode" android:resizeableActivity="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+MANIFEST
+    package_test "$OUT/$fixture.xml" "$OUT/fixture/dex" "$fixture"
+done
+
+device install -r "$PROJECT/build/app-signed.apk"
+compile "$OUT/runner" "$JAR:$PROJECT/build/classes" "$PROJECT/tests/WorkspaceChecks.java"
+cat > "$OUT/runner.xml" <<'MANIFEST'
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdesk.checks">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+    <application android:debuggable="true" />
+    <instrumentation android:name="com.xrdesk.WorkspaceChecks" android:targetPackage="com.xrdesk" />
+</manifest>
+MANIFEST
+package_test "$OUT/runner.xml" "$OUT/runner/dex" runner
+
+device shell input keyevent 82
+device shell settings delete global overlay_display_devices
+add_secondary() {
+    device emu multidisplay add 1 1920 1080 160 0 | tr -d '\r' | grep -qx OK
+}
+add_secondary
+device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
+    com.xrdesk.checks/com.xrdesk.WorkspaceChecks \
+    | tee "$OUT/results.txt" | while IFS= read -r line; do
+        line="${line%$'\r'}"
+        printf '%s\n' "$line"
+        case "$line" in
+            XRDESK_REPLUG_REMOVE)
+                device emu multidisplay del 1 | tr -d '\r' | grep -qx OK
+                ;;
+            XRDESK_REPLUG_ADD)
+                add_secondary
+                ;;
+        esac
+    done
+rg -q '^XR Desk emulator checks passed\.\r?$' "$OUT/results.txt"
