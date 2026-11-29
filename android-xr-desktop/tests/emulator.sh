@@ -47,16 +47,17 @@ package_test() {
     device install -r "$OUT/$name.apk"
 }
 
-compile "$OUT/fixture" "$JAR" "$PROJECT/tests/FixtureActivity.java"
-# Fill a 40-slot desktop page so the paging checks still exercise two pages.
-fixtures=(alpha bravo charlie escape)
-for i in {01..26}; do fixtures+=("overflow$i"); done
-for fixture in "${fixtures[@]}"; do
-    label="XR ${fixture^}"
-    if [[ "$fixture" == overflow* ]]; then label="ZZ Test ${fixture#overflow}"; fi
-    mode=standard
-    if [[ "$fixture" == escape ]]; then mode=singleTask; fi
-    cat > "$OUT/$fixture.xml" <<MANIFEST
+if [[ "${XRDESK_BROWSER_ONLY:-false}" != true ]]; then
+    compile "$OUT/fixture" "$JAR" "$PROJECT/tests/FixtureActivity.java"
+    # Fill a 40-slot desktop page so the paging checks still exercise two pages.
+    fixtures=(alpha bravo charlie escape)
+    for i in {01..26}; do fixtures+=("overflow$i"); done
+    for fixture in "${fixtures[@]}"; do
+        label="XR ${fixture^}"
+        if [[ "$fixture" == overflow* ]]; then label="ZZ Test ${fixture#overflow}"; fi
+        mode=standard
+        if [[ "$fixture" == escape ]]; then mode=singleTask; fi
+        cat > "$OUT/$fixture.xml" <<MANIFEST
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdesk.test.$fixture">
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
     <application android:label="$label" android:icon="@android:drawable/ic_menu_view">
@@ -70,8 +71,9 @@ for fixture in "${fixtures[@]}"; do
     </application>
 </manifest>
 MANIFEST
-    package_test "$OUT/$fixture.xml" "$OUT/fixture/dex" "$fixture"
-done
+        package_test "$OUT/$fixture.xml" "$OUT/fixture/dex" "$fixture"
+    done
+fi
 
 device install -r "$PROJECT/build/app-signed.apk"
 compile "$OUT/runner" "$JAR:$PROJECT/build/classes" "$PROJECT/tests/WorkspaceChecks.java"
@@ -89,8 +91,17 @@ device shell settings delete global overlay_display_devices
 add_secondary() {
     device emu multidisplay add 1 1920 1080 160 0 | tr -d '\r' | grep -qx OK
 }
+if [[ "${XRDESK_BROWSER_ONLY:-false}" == true ]]; then
+    device shell am force-stop com.xrdesk
+    device emu multidisplay del 1
+    device shell rm -f /data/local/tmp/xrdesk-browser-captured
+    device logcat -c
+    trap 'device logcat -d -s XRDeskWebXR:I > "$OUT/webxr-page.log" || true' EXIT
+    mkdir -p "$OUT/sbs"
+fi
 add_secondary
 device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
+    -e browserOnly "${XRDESK_BROWSER_ONLY:-false}" \
     -e backHelperOnly "${XRDESK_BACK_HELPER_ONLY:-false}" com.xrdesk.checks/com.xrdesk.WorkspaceChecks \
     | tee "$OUT/results.txt" | while IFS= read -r line; do
         line="${line%$'\r'}"
@@ -98,6 +109,13 @@ device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTU
         case "$line" in
             XRDESK_BACK_HELPER_START)
                 bash "$PROJECT/back-helper.sh" -s "$SERIAL"
+                ;;
+            XRDESK_BROWSER_SCREENSHOT)
+                device emu screenrecord screenshot --display 1 "$OUT/sbs"
+                capture="$(find "$OUT/sbs" -maxdepth 1 -name '*.png' -print -quit)"
+                test -s "$capture"
+                mv "$capture" "$OUT/webxr-sbs.png"
+                device shell 'echo ok > /data/local/tmp/xrdesk-browser-captured'
                 ;;
             XRDESK_REPLUG_REMOVE)
                 device emu multidisplay del 1 | tr -d '\r' | grep -qx OK
@@ -107,7 +125,7 @@ device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTU
                 ;;
         esac
     done
-rg -q '^XR Desk emulator checks passed\.\r?$' "$OUT/results.txt"
+grep -Eq '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt"
 
 
 if [[ "${XRDESK_BACK_HELPER_ONLY:-false}" == true ]]; then
@@ -123,7 +141,7 @@ if [[ "${XRDESK_BACK_HELPER_ONLY:-false}" == true ]]; then
     device shell am start -W --display 0 -n com.xrdesk/.MainActivity
     ready=false
     for attempt in {1..8}; do
-        if device shell content call --uri content://com.xrdesk.back --method status | rg -q 'ready=true'; then
+        if device shell content call --uri content://com.xrdesk.back --method status | grep -q 'ready=true'; then
             ready=true
             break
         fi

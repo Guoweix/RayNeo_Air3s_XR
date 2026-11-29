@@ -54,6 +54,12 @@ public final class DesktopActivity extends Activity {
         final String label;
         final Drawable icon;
 
+        AppEntry(String pkg, String label, Drawable icon) {
+            this.pkg = pkg;
+            this.label = label;
+            this.icon = icon;
+        }
+
         AppEntry(ResolveInfo info, PackageManager pm) {
             pkg = info.activityInfo.packageName;
             label = info.loadLabel(pm).toString();
@@ -227,6 +233,8 @@ public final class DesktopActivity extends Activity {
                         return byName == 0 ? a.pkg.compareTo(b.pkg) : byName;
                     }
                 });
+                entries.add(0, new AppEntry(getPackageName(), BrowserActivity.LABEL,
+                        getDrawable(android.R.drawable.ic_menu_compass)));
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {

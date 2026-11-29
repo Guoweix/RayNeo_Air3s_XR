@@ -37,6 +37,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private boolean workspaceGesturesOnly;
     private boolean backHelperOnly;
     private long downTime;
+    private boolean browserOnly;
     private float pointerX;
     private float pointerY;
 
@@ -45,6 +46,7 @@ public final class WorkspaceChecks extends Instrumentation {
         super.onCreate(args);
         workspaceGesturesOnly = args != null && "true".equals(args.getString("workspaceGesturesOnly"));
         backHelperOnly = args != null && "true".equals(args.getString("backHelperOnly"));
+        browserOnly = args != null && "true".equals(args.getString("browserOnly"));
         start();
     }
 
@@ -74,6 +76,12 @@ public final class WorkspaceChecks extends Instrumentation {
             require(glasses > 0, "No simulated secondary display found");
             shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
             await("drawer on secondary display", this::drawerVisible);
+            if (browserOnly) {
+                checkBrowser();
+                result.putString("stream", "\nXR Desk emulator checks passed.\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             awaitNode(glasses, "下一页");
             if (workspaceGesturesOnly || backHelperOnly) {
                 if (backHelperOnly) checkBackHelper();
@@ -216,6 +224,47 @@ public final class WorkspaceChecks extends Instrumentation {
             result.putString("stream", "\n" + android.util.Log.getStackTraceString(failure));
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private void checkBrowser() throws Exception {
+        if (!onMain(BackInputBridge::isReady)) {
+            sendStatus(Activity.RESULT_OK, bundle("XRDESK_BACK_HELPER_START\n"));
+            await("ADB shell Back helper registration", () -> onMain(BackInputBridge::isReady));
+        }
+        selectAppPage("浏览器");
+        click(glasses, "浏览器");
+        awaitNode(glasses, "XR Desk WebXR test");
+        String activities = displayDump(shell("dumpsys activity activities"), glasses);
+        require(activities.contains("com.xrdesk/.BrowserActivity"), "Browser missing from secondary display");
+
+        click(glasses, "Open browser test page");
+        awaitNode(glasses, "Browser navigation test");
+        cursor(800, 875);
+        swipe(2, 0, -300);
+        click(glasses, "Confirm scroll and click");
+        await("scroll and click assertion", () ->
+                shell("logcat -d -s XRDeskWebXR:I").contains("PASS page scrolled and button clicked"));
+        tapBackOnPhone();
+        awaitNode(glasses, "XR Desk WebXR test");
+        passed("browser grid launch, allowlisted navigation, touchpad click, scroll and Back");
+
+        click(glasses, "Enter VR");
+        awaitNode(glasses, "Exit VR");
+        await("immersive-vr and simulated pose assertions", () ->
+                shell("logcat -d -s XRDeskWebXR:I").contains("PASS simulated pose changed"));
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_BROWSER_SCREENSHOT\n"));
+        await("host SBS capture", () -> shell("cat /data/local/tmp/xrdesk-browser-captured").trim().equals("ok"));
+        tapBackOnPhone();
+        awaitNode(glasses, "PASS session ended; Web page restored");
+        require(findNode(0, "XR 触控板") != null, "XR session displaced the phone touchpad");
+        passed("immersive-vr, stereo framebuffer and Back to the Web page");
+    }
+
+    private void tapBackOnPhone() throws Exception {
+        phoneOrigin(0, 0);
+        begin(2);
+        send(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 0, 0);
+        send(MotionEvent.ACTION_UP, 1, 0, 0);
     }
 
     private void checkBackHelper() throws Exception {
@@ -539,7 +588,7 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void await(String message, Check check) throws Exception {
-        long deadline = SystemClock.uptimeMillis() + 9000;
+        long deadline = SystemClock.uptimeMillis() + (browserOnly ? 30000 : 9000);
         while (!check.ready()) {
             require(SystemClock.uptimeMillis() < deadline, "Timed out: " + message);
             SystemClock.sleep(100);

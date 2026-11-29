@@ -71,3 +71,21 @@ bash back-helper.sh --stop -s <设备序列号>
 在专用模拟器验证助手与双指手势时，运行 `XRDESK_BACK_HELPER_ONLY=true bash tests/emulator.sh`。脚本还会结束并重新打开 XR Desk，验证原助手进程能自动接回。
 
 构建时会下载并校验固定版本的配对依赖。LibADB Android 使用 Apache-2.0 选项，配套加密依赖的许可证见上游项目。[LibADB Android](https://github.com/MuntashirAkon/libadb-android/blob/master/COPYING) · [SPAKE2 Java](https://github.com/MuntashirAkon/spake2-java) · [Conscrypt](https://github.com/google/conscrypt/blob/master/LICENSE) · [Bouncy Castle](https://www.bouncycastle.org/licence/)
+
+## 浏览器和 WebXR 原型
+
+在仓库根目录设置上文的 Android SDK 和 JDK 环境变量，然后运行：
+
+```bash
+XRDESK_BROWSER_ONLY=true bash android-xr-desktop/tests/emulator.sh
+```
+
+测试从眼镜桌面的「浏览器」入口启动。手机触控板依次打开本地详情页、双指滚动、点击确认按钮、双指轻点返回，再点击页面的 Enter VR。页面会在 XR 帧回调里检查左右眼视图、同一场景的像素视差和模拟姿态变化。脚本采集副屏槽位 1 的画面，然后用双指返回结束会话并确认恢复网页。页面上的 Exit VR 也可以退出会话。
+
+输出都在 `android-xr-desktop/build/emulator-tests/`：
+
+- `results.txt` 记录手机输入和会话退出的检查。
+- `webxr-page.log` 记录页面断言，其中左右眼目标中心坐标分别以各自视口为原点。
+- `webxr-sbs.png` 是退出前采集的副屏图像。
+
+浏览器仅允许随 APK 打包的本地测试页和资源。WebView 用 HTTPS 虚拟源读取这些资源，文档最前面的同步脚本安装 WebXR。当前原型支持 WebGL2 的 `immersive-vr`，使用模拟 yaw/pitch 和固定 64 mm 瞳距。页面通过 XR layer 绘制到双目帧缓冲，运行时将帧缓冲拷贝到副屏 WebView 的画布。

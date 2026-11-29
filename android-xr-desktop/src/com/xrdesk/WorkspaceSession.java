@@ -280,8 +280,7 @@ final class WorkspaceSession {
     }
 
     void launch(String pkg) {
-        if (pkg == null || context.getPackageName().equals(pkg)
-                || !hasDisplay(displayId) || isTransitioning()) return;
+        if (pkg == null || !hasDisplay(displayId) || isTransitioning()) return;
         reconcile();
         for (Workspace workspace : order) {
             if (workspace.pkg.equals(pkg)) {
@@ -290,7 +289,9 @@ final class WorkspaceSession {
             }
         }
 
-        Intent entry = packages.getLaunchIntentForPackage(pkg);
+        boolean browser = context.getPackageName().equals(pkg);
+        Intent entry = browser ? new Intent(context, BrowserActivity.class)
+                : packages.getLaunchIntentForPackage(pkg);
         if (!canHost(entry)) {
             fail("该应用需要独立任务，无法作为可关闭的工作区");
             return;
@@ -569,6 +570,9 @@ final class WorkspaceSession {
 
     private Drawable appIcon(Workspace workspace) {
         if (workspace == null) return null;
+        if (context.getPackageName().equals(workspace.pkg)) {
+            return context.getDrawable(android.R.drawable.ic_menu_compass);
+        }
         try {
             return packages.getApplicationIcon(workspace.pkg);
         } catch (PackageManager.NameNotFoundException e) {

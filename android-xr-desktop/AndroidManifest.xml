@@ -50,6 +50,13 @@
             android:excludeFromRecents="true" />
 
         <activity
+            android:name=".BrowserActivity"
+            android:label="浏览器"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:resizeableActivity="true" />
+
+        <activity
             android:name=".TestDesktopActivity"
             android:exported="false"
             android:resizeableActivity="true"

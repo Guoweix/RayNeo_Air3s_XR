@@ -1,0 +1,7 @@
+body { margin: 0; background: #122034; color: white; font: 20px sans-serif; }
+main { padding: 32px; }
+a { color: #9cdcff; }
+button { font: inherit; padding: 8px 16px; }
+#scroll-test { margin-top: 105vh; padding-bottom: 20vh; }
+#output { position: fixed; inset: 0; width: 100%; height: 100%; }
+#exit { position: fixed; top: 12px; left: 12px; }
