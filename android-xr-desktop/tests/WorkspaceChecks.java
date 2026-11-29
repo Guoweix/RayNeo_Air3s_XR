@@ -181,17 +181,17 @@ public final class WorkspaceChecks extends Instrumentation {
             swipe(3, 0, -205);
             await("drawer before closing", this::drawerVisible);
             click(glasses, "关闭 XR Bravo");
-            await("background task is removed", () -> !taskOnDisplay(bravo, glasses));
+            awaitTaskRemoved(bravo);
             requireOrder("charlie", "alpha");
             require(current().equals("alpha"), "Closing a background card changed the selection");
             click(glasses, "关闭 XR Alpha");
-            await("current task is removed", () -> !taskOnDisplay(alpha, glasses));
+            awaitTaskRemoved(alpha);
             requireOrder("charlie");
             require(current().equals("charlie"), "Closing the current workspace did not select its neighbor");
             require(taskOnDisplay(phoneAlpha, 0), "Closing XR Alpha removed the phone task");
             require(launchPhoneAlpha() == phoneAlpha, "Phone app did not resume its original task");
             click(glasses, "关闭 XR Charlie");
-            await("last task is removed", () -> !taskOnDisplay(charlie, glasses));
+            awaitTaskRemoved(charlie);
             requireOrder();
             require(drawerVisible(), "Closing the last workspace left the drawer");
             passed("real task closure and main-display isolation");
@@ -554,8 +554,18 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private boolean taskOnDisplay(int id, int display) throws IOException {
-        return Pattern.compile("Task\\{[^\\n]* #" + id + "\\b")
-                .matcher(displayDump(shell("dumpsys activity activities"), display)).find();
+        return taskPattern(id).matcher(displayDump(shell("dumpsys activity activities"), display)).find();
+    }
+
+    private void awaitTaskRemoved(int id) throws Exception {
+        Pattern task = taskPattern(id);
+        // Android can retain DESTROYING activities until its 10-second destroy timeout.
+        await("task " + id + " removed from the activity stack", 30_000,
+                () -> !task.matcher(shell("dumpsys activity activities")).find());
+    }
+
+    private static Pattern taskPattern(int id) {
+        return Pattern.compile("Task\\{[^\\n]* #" + id + "\\b");
     }
 
     private static String displayDump(String dump, int display) {
@@ -588,7 +598,11 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void await(String message, Check check) throws Exception {
-        long deadline = SystemClock.uptimeMillis() + (browserOnly ? 30000 : 9000);
+        await(message, browserOnly ? 30_000 : 9_000, check);
+    }
+
+    private void await(String message, long timeoutMillis, Check check) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + timeoutMillis;
         while (!check.ready()) {
             require(SystemClock.uptimeMillis() < deadline, "Timed out: " + message);
             SystemClock.sleep(100);
