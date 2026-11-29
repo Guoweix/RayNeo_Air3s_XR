@@ -35,6 +35,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private WorkspaceSession session;
     private int glasses;
     private boolean workspaceGesturesOnly;
+    private boolean backHelperOnly;
     private long downTime;
     private float pointerX;
     private float pointerY;
@@ -43,6 +44,7 @@ public final class WorkspaceChecks extends Instrumentation {
     public void onCreate(Bundle args) {
         super.onCreate(args);
         workspaceGesturesOnly = args != null && "true".equals(args.getString("workspaceGesturesOnly"));
+        backHelperOnly = args != null && "true".equals(args.getString("backHelperOnly"));
         start();
     }
 
@@ -70,11 +72,12 @@ public final class WorkspaceChecks extends Instrumentation {
             await("accessibility service", () -> XrInputService.get() != null);
             glasses = secondaryDisplay();
             require(glasses > 0, "No simulated secondary display found");
-            command("start", null);
+            shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
             await("drawer on secondary display", this::drawerVisible);
             awaitNode(glasses, "下一页");
-            if (workspaceGesturesOnly) {
-                checkInteractiveWorkspaces();
+            if (workspaceGesturesOnly || backHelperOnly) {
+                if (backHelperOnly) checkBackHelper();
+                else checkInteractiveWorkspaces();
                 result.putString("stream", "\nXR Desk emulator checks passed.\n");
                 finish(Activity.RESULT_OK, result);
                 return;
@@ -213,6 +216,24 @@ public final class WorkspaceChecks extends Instrumentation {
             result.putString("stream", "\n" + android.util.Log.getStackTraceString(failure));
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private void checkBackHelper() throws Exception {
+        require(!onMain(BackInputBridge::isReady), "Back helper was already registered");
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_BACK_HELPER_START\n"));
+        await("ADB shell Back helper registration", () -> onMain(BackInputBridge::isReady));
+        launchFromGrid("XR Alpha");
+        click(glasses, "Enter detail");
+        awaitNode(glasses, "Detail XR Alpha");
+
+        phoneOrigin(0, 0);
+        begin(2);
+        send(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 0, 0);
+        send(MotionEvent.ACTION_UP, 1, 0, 0);
+        await("two-finger Back closes the detail on the glasses", () ->
+                findNode(glasses, "Home XR Alpha") != null && findNode(glasses, "Detail XR Alpha") == null);
+        require(findNode(0, "XR 触控板") != null, "Back displaced the phone touchpad");
+        passed("two-finger Back routed through the shell helper to the glasses");
     }
 
     private void checkInteractiveWorkspaces() throws Exception {
@@ -478,17 +499,9 @@ public final class WorkspaceChecks extends Instrumentation {
         return null;
     }
 
-    private void cursor(int x, int y) {
-        Context context = getTargetContext();
-        context.sendBroadcast(new Intent("com.xrdesk.CMD").setPackage(context.getPackageName())
-                .putExtra("cmd", "cursor").putExtra("x", x).putExtra("y", y));
+    private void cursor(int x, int y) throws IOException {
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd cursor --ei x " + x + " --ei y " + y);
         SystemClock.sleep(100);
-    }
-
-    private void command(String name, String pkg) {
-        Context context = getTargetContext();
-        context.sendBroadcast(new Intent("com.xrdesk.CMD").setPackage(context.getPackageName())
-                .putExtra("cmd", name).putExtra("pkg", pkg));
     }
 
     private boolean taskOnDisplay(int id, int display) throws IOException {

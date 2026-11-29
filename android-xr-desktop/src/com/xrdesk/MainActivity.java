@@ -2,6 +2,9 @@ package com.xrdesk;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.app.NotificationManager;
+import android.content.pm.PackageManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -22,6 +25,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.Switch;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -43,6 +48,7 @@ public class MainActivity extends Activity {
     private static final String ACTION_CMD = "com.xrdesk.CMD";
     private static final float SENSITIVITY = 1.8f;
     private static final long THIRD_FINGER_GRACE_MS = 140;
+    private static final int WIRELESS_NOTIFICATION_PERMISSION = 32;
 
     private final PadTrace padTrace = new PadTrace();
     private WorkspaceSession session;
@@ -85,9 +91,18 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private Button connectionButton;
     private Button desktopButton;
+    private Switch wirelessBackSwitch;
+    private boolean wirelessBackStarting;
     private View touchpad;
 
     private final Handler ui = new Handler();
+    private final Runnable updateBackSwitch = new Runnable() {
+        @Override
+        public void run() {
+            refreshBackSwitch();
+            ui.postDelayed(this, 1500);
+        }
+    };
     private final Runnable singleTap = new Runnable() {
         @Override
         public void run() {
@@ -170,13 +185,22 @@ public class MainActivity extends Activity {
         session = WorkspaceSession.get(this);
         displays = getSystemService(DisplayManager.class);
         displays.registerDisplayListener(displayListener, ui);
+        BackInputBridge.setEnabled(true);
         buildUi();
 
         IntentFilter f = new IntentFilter(ACTION_CMD);
         if (Build.VERSION.SDK_INT >= 34) {
-            registerReceiver(cmdReceiver, f, Context.RECEIVER_EXPORTED);
+            registerReceiver(cmdReceiver, f, android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
         } else {
-            registerReceiver(cmdReceiver, f);
+            registerReceiver(cmdReceiver, f, android.Manifest.permission.DUMP, null);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            BackInputBridge.setEnabled(true);
         }
     }
 
@@ -184,10 +208,16 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshControls();
+        ui.removeCallbacks(updateBackSwitch);
+        ui.post(updateBackSwitch);
+        if (BackInputBridge.isEnabled() && WirelessBackAccess.isPaired(this)) {
+            startWirelessBack(false, 0);
+        }
     }
 
     @Override
     protected void onPause() {
+        ui.removeCallbacks(updateBackSwitch);
         resetPad();
         super.onPause();
     }
@@ -257,6 +287,20 @@ public class MainActivity extends Activity {
         LinearLayout details = new LinearLayout(this);
         details.setGravity(Gravity.CENTER_VERTICAL);
         details.addView(statusView, new LinearLayout.LayoutParams(0, -2, 1));
+        if (Build.VERSION.SDK_INT >= 31) {
+            wirelessBackSwitch = new Switch(this);
+            wirelessBackSwitch.setTextColor(0xffd8e4ef);
+            wirelessBackSwitch.setTextSize(12);
+            wirelessBackSwitch.setSwitchPadding(dp(5));
+            wirelessBackSwitch.setPadding(dp(4), 0, dp(4), 0);
+            wirelessBackSwitch.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    toggleWirelessBack();
+                }
+            });
+            details.addView(wirelessBackSwitch, new LinearLayout.LayoutParams(-2, dp(44)));
+        }
         TextView help = label("手势说明 ▾", 12, 0xffa6b8ca);
         help.setGravity(Gravity.CENTER);
         help.setPadding(dp(8), 0, dp(4), 0);
@@ -340,6 +384,248 @@ public class MainActivity extends Activity {
         if (!inputReady) statusView.setText("请先启用 XR Desk 无障碍服务");
         else if (connected) statusView.setText("眼镜已连接  ·  " + dispW + " × " + dispH);
         else statusView.setText(deskRequested ? "等待眼镜连接…" : "眼镜未连接");
+        refreshBackSwitch();
+    }
+
+    private void refreshBackSwitch() {
+        if (wirelessBackSwitch == null) return;
+        boolean enabled = BackInputBridge.isEnabled();
+        boolean ready = BackInputBridge.isReady();
+        wirelessBackSwitch.setChecked(enabled && ready);
+        wirelessBackSwitch.setEnabled(!wirelessBackStarting);
+        wirelessBackSwitch.setText(wirelessBackStarting ? "启动中" :
+                enabled && !ready && !WirelessBackAccess.isPaired(this) ? "返回待配对" : "副屏返回");
+    }
+
+    private void toggleWirelessBack() {
+        if (BackInputBridge.isEnabled() && BackInputBridge.isReady()) {
+            BackInputBridge.setEnabled(false);
+            refreshBackSwitch();
+            return;
+        }
+        BackInputBridge.setEnabled(true);
+        refreshBackSwitch();
+        if (BackInputBridge.isReady()) return;
+        if (WirelessBackAccess.isPaired(this)) startWirelessBack(true, 0);
+        else showPairing();
+    }
+
+    private void showPairing() {
+        new AlertDialog.Builder(this).setTitle("配对副屏返回")
+                .setMessage("在无线调试里打开「使用配对码配对设备」。保持系统窗口打开，点击屏幕顶部的「XR Desk 配对」。")
+                .setNegativeButton("取消", null)
+                .setNeutralButton("其他方式", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        showPairingForm();
+                    }
+                })
+                .setPositiveButton("打开设置", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        XrInputService service = XrInputService.get();
+                        if (service == null) {
+                            android.widget.Toast.makeText(MainActivity.this, "请先启用 XR Desk 无障碍服务",
+                                    android.widget.Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        service.showWirelessPairingPanel();
+                        WirelessPairingReceiver.openDeveloperSettings(MainActivity.this);
+                    }
+                }).show();
+    }
+
+    private void showPairingForm() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(24), dp(8), dp(24), 0);
+        EditText code = new EditText(this);
+        code.setHint("六位配对码");
+        code.setSingleLine(true);
+        code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        code.setSaveEnabled(false);
+        form.addView(code);
+        EditText port = new EditText(this);
+        port.setHint("配对端口（可选）");
+        port.setSingleLine(true);
+        port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        form.addView(port);
+
+        TextView notification = label("改用配对通知", 13, 0xff73d3c8);
+        notification.setTextColor(0xff3b8291);
+        notification.setGravity(Gravity.CENTER_VERTICAL);
+        notification.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                openPairingSettings();
+            }
+        });
+        form.addView(notification, new LinearLayout.LayoutParams(-1, dp(44)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("配对副屏返回")
+                .setMessage("在无线调试里打开「使用配对码配对设备」。记下六位码和配对端口，用最近任务切回这个窗口。")
+                .setView(form)
+                .setNegativeButton("取消", null)
+                .setNeutralButton("打开设置", null)
+                .setPositiveButton("配对", null)
+                .create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                        .hideSoftInputFromWindow(code.getWindowToken(), 0);
+                WirelessPairingReceiver.openDeveloperSettings(MainActivity.this);
+            }
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                String value = code.getText().toString();
+                if (!value.matches("[0-9]{6}")) {
+                    code.setError("请输入六位配对码");
+                    return;
+                }
+                String portValue = port.getText().toString();
+                int pairingPort = WirelessBackAccess.parsePort(portValue);
+                if (!portValue.isEmpty() && pairingPort == 0) {
+                    port.setError("请输入有效的配对端口");
+                    return;
+                }
+                code.getText().clear();
+                dialog.dismiss();
+                pairInApp(value, pairingPort);
+            }
+        });
+    }
+
+    private void pairInApp(String code, int port) {
+        wirelessBackStarting = true;
+        refreshBackSwitch();
+        Context app = getApplicationContext();
+        WirelessBackAccess.worker.execute(new Runnable() {
+            @Override
+            public void run() {
+                boolean paired = false;
+                try {
+                    paired = WirelessBackAccess.pair(app, code, port);
+                } catch (Exception e) {
+                    WirelessBackAccess.logFailure("Pairing", e);
+                }
+                boolean success = paired;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isDestroyed()) return;
+                        wirelessBackStarting = false;
+                        refreshBackSwitch();
+                        if (success) {
+                            WirelessPairingReceiver.cancel(MainActivity.this);
+                            startWirelessBack(true, 0);
+                        } else {
+                            android.widget.Toast.makeText(MainActivity.this,
+                                    "配对未完成。请重新获取配对码和配对端口后再试。",
+                                    android.widget.Toast.LENGTH_LONG).show();
+                            showPairingForm();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void openPairingSettings() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                    WIRELESS_NOTIFICATION_PERMISSION);
+            return;
+        }
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (!manager.areNotificationsEnabled()) {
+            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            return;
+        }
+        WirelessPairingReceiver.begin(this);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != WIRELESS_NOTIFICATION_PERMISSION) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            WirelessPairingReceiver.begin(this);
+        } else {
+            android.widget.Toast.makeText(this, "开启配对通知后，可在无线调试窗口直接输入配对码。",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void startWirelessBack(boolean manual, int port) {
+        if (wirelessBackSwitch == null || wirelessBackStarting || BackInputBridge.isReady()) return;
+        wirelessBackStarting = true;
+        refreshBackSwitch();
+        Context app = getApplicationContext();
+        WirelessBackAccess.worker.execute(new Runnable() {
+            @Override
+            public void run() {
+                boolean started = false;
+                try {
+                    WirelessBackAccess.start(app, port);
+                    started = true;
+                } catch (Exception e) {
+                    WirelessBackAccess.logFailure("Start", e);
+                }
+                boolean success = started;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isDestroyed()) return;
+                        wirelessBackStarting = false;
+                        refreshBackSwitch();
+                        if (!success && manual && hasWindowFocus()) showWirelessBackRetry();
+                    }
+                });
+            }
+        });
+    }
+
+    private void showWirelessBackRetry() {
+        new AlertDialog.Builder(this).setTitle("副屏返回未启动")
+                .setMessage("请确认「无线调试」已开启。可以填写该页面的连接端口，或重新配对。")
+                .setNegativeButton("关闭", null)
+                .setNeutralButton("重新配对", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        showPairing();
+                    }
+                })
+                .setPositiveButton("填写连接端口", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        showWirelessConnectionPort();
+                    }
+                })
+                .show();
+    }
+
+    private void showWirelessConnectionPort() {
+        EditText port = new EditText(this);
+        port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        port.setHint("无线调试页面的连接端口");
+        new AlertDialog.Builder(this).setTitle("无线调试连接端口").setView(port)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("启动", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        int value = WirelessBackAccess.parsePort(port.getText().toString());
+                        if (value > 0) startWirelessBack(true, value);
+                    }
+                }).show();
     }
 
     private boolean onPadTouch(MotionEvent e) {
@@ -664,7 +950,12 @@ public class MainActivity extends Activity {
     }
 
     private void doClick() {
-        if (session.isTransitioning()) return;
+        if (session.isTransitioning()) {
+            if (session.tapLaunchConfirmation(targetDisplayId, cursorX, cursorY)) {
+                status("系统确认 · 点击已派发");
+            }
+            return;
+        }
         XrInputService svc = XrInputService.get();
         if (svc == null) {
             status("无障碍服务未开启");

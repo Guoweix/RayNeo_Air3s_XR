@@ -91,11 +91,14 @@ add_secondary() {
 }
 add_secondary
 device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
-    com.xrdesk.checks/com.xrdesk.WorkspaceChecks \
+    -e backHelperOnly "${XRDESK_BACK_HELPER_ONLY:-false}" com.xrdesk.checks/com.xrdesk.WorkspaceChecks \
     | tee "$OUT/results.txt" | while IFS= read -r line; do
         line="${line%$'\r'}"
         printf '%s\n' "$line"
         case "$line" in
+            XRDESK_BACK_HELPER_START)
+                bash "$PROJECT/back-helper.sh" -s "$SERIAL"
+                ;;
             XRDESK_REPLUG_REMOVE)
                 device emu multidisplay del 1 | tr -d '\r' | grep -qx OK
                 ;;
@@ -105,3 +108,28 @@ device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTU
         esac
     done
 rg -q '^XR Desk emulator checks passed\.\r?$' "$OUT/results.txt"
+
+
+if [[ "${XRDESK_BACK_HELPER_ONLY:-false}" == true ]]; then
+    helper_pid="$(device shell pidof xrdesk-back | tr -d '\r')"
+    test -n "$helper_pid"
+    device shell am force-stop com.xrdesk
+    sleep 2
+    test "$(device shell pidof xrdesk-back | tr -d '\r')" = "$helper_pid"
+    if device shell pidof com.xrdesk >/dev/null; then
+        echo "The Back helper restarted XR Desk while it was closed." >&2
+        exit 1
+    fi
+    device shell am start -W --display 0 -n com.xrdesk/.MainActivity
+    ready=false
+    for attempt in {1..8}; do
+        if device shell content call --uri content://com.xrdesk.back --method status | rg -q 'ready=true'; then
+            ready=true
+            break
+        fi
+        sleep 1
+    done
+    test "$ready" = true
+    test "$(device shell pidof xrdesk-back | tr -d '\r')" = "$helper_pid"
+    echo "PASS XR Desk reconnects to the original Back helper after reopening"
+fi

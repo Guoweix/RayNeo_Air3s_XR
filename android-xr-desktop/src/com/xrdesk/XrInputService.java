@@ -10,6 +10,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -40,6 +41,7 @@ public class XrInputService extends AccessibilityService {
     private static volatile XrInputService instance;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final WirelessPairingPanel pairingPanel = new WirelessPairingPanel(this);
     private TouchStroke activeTouch;
     private BackFocus backFocus;
     private WindowManager wm;
@@ -60,6 +62,7 @@ public class XrInputService extends AccessibilityService {
 
     @Override
     public boolean onUnbind(Intent intent) {
+        pairingPanel.close();
         WorkspaceSession.get(this).clearMotionAndPreviews();
         cancelPendingBack();
         activeTouch = null;
@@ -70,6 +73,11 @@ public class XrInputService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        pairingPanel.refresh();
+    }
+
+    void showWirelessPairingPanel() {
+        pairingPanel.begin();
     }
 
     @Override
@@ -138,6 +146,29 @@ public class XrInputService extends AccessibilityService {
         Path p = new Path();
         p.moveTo(x, y);
         return dispatch(displayId, new GestureDescription.StrokeDescription(p, 0, 60));
+    }
+
+    boolean tapForegroundConfirmation(int displayId, String expectedPackage, float x, float y) {
+        AccessibilityWindowInfo window = frontApplicationWindow(displayId);
+        if (!expectedPackage.equals(windowPackage(window))) return false;
+        android.graphics.Region region = new android.graphics.Region();
+        window.getRegionInScreen(region);
+        if (!region.contains((int) x, (int) y)) return false;
+
+        Path path = new Path();
+        path.moveTo(x, y);
+        return dispatch(displayId, new GestureDescription.StrokeDescription(path, 0, 60),
+                new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gesture) {
+                        Log.i(TAG, "Confirmation touch completed on display " + displayId);
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gesture) {
+                        Log.i(TAG, "Confirmation touch cancelled on display " + displayId);
+                    }
+                });
     }
 
     public boolean doubleTap(int displayId, float x, float y) {
@@ -242,7 +273,9 @@ public class XrInputService extends AccessibilityService {
      */
     public boolean back(int displayId, int width, int height) {
         cancelPendingBack();
-        if (isOnlyFocusedDisplay(displayId) && globalBack()) return true;
+        if (BackInputBridge.sendBack(displayId)) return true;
+        if (tapNavigationBack(displayId)) return true;
+        if (sendBackToFocusedApp(displayId)) return true;
         Display display = getSystemService(DisplayManager.class).getDisplay(displayId);
         if (display == null) return false;
         try {
@@ -252,7 +285,7 @@ public class XrInputService extends AccessibilityService {
         } catch (RuntimeException e) {
             Log.w(TAG, "Cannot focus glasses display for Back", e);
             cancelPendingBack();
-            return navigationBack(displayId, width, height);
+            return swipeNavigationBack(displayId, width, height);
         }
     }
 
@@ -315,13 +348,17 @@ public class XrInputService extends AccessibilityService {
             ui.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (backFocus == BackFocus.this && !injected) fallback();
+                    if (backFocus == BackFocus.this && deadline == 0) fallback();
                 }
             }, 500);
         }
 
         private void tapReceiver() {
-            if (backFocus != this || !receiver.isAttachedToWindow()) return;
+            if (backFocus != this) return;
+            if (!receiver.isAttachedToWindow()) {
+                fallback();
+                return;
+            }
             int[] location = new int[2];
             receiver.getLocationOnScreen(location);
             Path path = new Path();
@@ -337,7 +374,12 @@ public class XrInputService extends AccessibilityService {
             if (backFocus != this) return;
             removeWindow();
             deadline = SystemClock.uptimeMillis() + 550;
-            sendAfterFocus();
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    sendAfterFocus();
+                }
+            }, 60);
         }
 
         @Override
@@ -347,7 +389,7 @@ public class XrInputService extends AccessibilityService {
 
         private void sendAfterFocus() {
             if (backFocus != this) return;
-            if (isOnlyFocusedDisplay(displayId) && globalBack()) {
+            if (sendBackToFocusedApp(displayId)) {
                 backFocus = null;
             } else if (SystemClock.uptimeMillis() >= deadline) {
                 fallback();
@@ -363,7 +405,7 @@ public class XrInputService extends AccessibilityService {
 
         private void fallback() {
             cancelPendingBack();
-            navigationBack(displayId, width, height);
+            swipeNavigationBack(displayId, width, height);
         }
 
         void removeWindow() {
@@ -371,46 +413,60 @@ public class XrInputService extends AccessibilityService {
         }
     }
 
-    private boolean navigationBack(int displayId, int width, int height) {
-        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
-        Display d = dm == null ? null : dm.getDisplay(displayId);
-        if (d != null) {
-            try {
-                Context dc = createDisplayContext(d);
-                WindowManager w = (WindowManager) dc.getSystemService(Context.WINDOW_SERVICE);
-                android.view.WindowMetrics m = w.getCurrentWindowMetrics();
-                android.graphics.Insets nb = m.getWindowInsets()
-                        .getInsets(android.view.WindowInsets.Type.navigationBars());
-                if (nb.bottom > 0) {
-                    // 3 equal buttons: Back is the leftmost, center ~ width/6.
-                    float x = width / 6f;
-                    float y = height - nb.bottom / 2f;
-                    Log.i(TAG, "back: nav-bar tap at " + x + "," + y + " inset=" + nb.bottom);
-                    if (tap(displayId, x, y)) return true;
+    private boolean tapNavigationBack(int displayId) {
+        List<AccessibilityWindowInfo> windows = getWindowsOnAllDisplays().get(displayId);
+        if (windows == null) return false;
+        Rect bounds = new Rect();
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM) continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root == null || !"com.android.systemui".equals(String.valueOf(root.getPackageName()))) continue;
+            for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByViewId("com.android.systemui:id/back")) {
+                if (!button.isVisibleToUser() || !button.isEnabled()) continue;
+                button.getBoundsInScreen(bounds);
+                if (bounds.isEmpty()) continue;
+                if (tap(displayId, bounds.exactCenterX(), bounds.exactCenterY())) {
+                    Log.i(TAG, "back: navigation button on display=" + displayId);
+                    return true;
                 }
-            } catch (Exception e) {
-                Log.w(TAG, "back: nav-bar probe failed: " + e);
             }
         }
-        // Gesture navigation: swipe inward from the left edge.
-        Path p = new Path();
-        p.moveTo(2f, height / 2f);
-        p.lineTo(Math.max(width * 0.30f, 2f), height / 2f);
-        Log.i(TAG, "back: edge gesture on display=" + displayId);
-        return dispatch(displayId, new GestureDescription.StrokeDescription(p, 0, 200));
+        return false;
     }
 
-    private boolean isOnlyFocusedDisplay(int displayId) {
+    private boolean swipeNavigationBack(int displayId, int width, int height) {
+        Display display = getSystemService(DisplayManager.class).getDisplay(displayId);
+        if (display == null) return false;
+        WindowManager manager = createDisplayContext(display).getSystemService(WindowManager.class);
+        android.graphics.Insets gesture = manager.getCurrentWindowMetrics().getWindowInsets()
+                .getInsets(android.view.WindowInsets.Type.systemGestures());
+        if (gesture.left <= 0 && gesture.right <= 0) {
+            Log.w(TAG, "back: no navigation control or focused app on display=" + displayId);
+            return false;
+        }
+        Path path = new Path();
+        float y = height / 2f;
+        boolean left = gesture.left > 0;
+        path.moveTo(left ? 2f : width - 2f, y);
+        path.lineTo(width * (left ? 0.30f : 0.70f), y);
+        Log.i(TAG, "back: edge gesture on display=" + displayId);
+        return dispatch(displayId, new GestureDescription.StrokeDescription(path, 0, 200));
+    }
+
+    private boolean sendBackToFocusedApp(int displayId) {
         SparseArray<List<AccessibilityWindowInfo>> screens = getWindowsOnAllDisplays();
         boolean found = false;
         for (int i = 0; i < screens.size(); i++) {
             for (AccessibilityWindowInfo window : screens.valueAt(i)) {
                 if (!window.isFocused()) continue;
                 if (screens.keyAt(i) != displayId) return false;
-                found = true;
+                if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
+                        || window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) found = true;
             }
         }
-        return found;
+        if (!found || !globalBack()) return false;
+        Log.i(TAG, "back: focused app on display=" + displayId);
+        return true;
     }
 
     /** Home, targeted at a display (bottom-edge swipe up, i.e. gesture nav). */

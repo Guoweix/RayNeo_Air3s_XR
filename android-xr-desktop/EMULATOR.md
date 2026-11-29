@@ -51,3 +51,23 @@ bash tests/emulator.sh
 ```
 
 脚本会核对 AVD 名称，构建并安装 XR Desk、独立测试应用和测试运行器。它会发送真实的 Android 多触点事件，检查页面状态、任务所在的显示器以及关闭后的任务记录。报告见 `build/emulator-tests/results.txt`。
+
+
+## 副屏返回助手
+
+首次使用时，在手机端点「返回待配对 → 打开设置」。在系统无线调试页面选择「使用配对码配对设备」，保持系统弹窗打开，点屏幕顶部的「XR Desk 配对」。用面板的小键盘输入六位码；可进一步点「配对端口」，填入系统配对窗口冒号后的端口。成功后回到 XR Desk 会自动启动副屏返回。通知栏和应用内输入是备用方式。连接发现失败时，可点「副屏返回」填写无线调试主页面所列的连接端口。
+
+从应用列表打开 XR Desk 时，副屏返回默认开启。已运行的助手会自动接回应用，助手未运行时会用已保存的配对在本机启动。关闭开关后，本次打开期间双指轻点只使用设备可用的系统导航方式。设备重启后，打开无线调试并再打开 XR Desk 即可继续使用。
+
+助手只接受 XR Desk 发来的副屏 Back 请求。配对和启动连接限制在本机回环地址，ADB 身份用 Android Keystore 加密后保存在本地。配对码只在配对期间使用。需要手动撤销配对时，可在系统的「无线调试 → 已配对的设备」移除 XR Desk。
+
+也可以用电脑上的 ADB 启动或停止同一个助手，适用于调试：
+
+```bash
+bash back-helper.sh -s <设备序列号>
+bash back-helper.sh --stop -s <设备序列号>
+```
+
+在专用模拟器验证助手与双指手势时，运行 `XRDESK_BACK_HELPER_ONLY=true bash tests/emulator.sh`。脚本还会结束并重新打开 XR Desk，验证原助手进程能自动接回。
+
+构建时会下载并校验固定版本的配对依赖。LibADB Android 使用 Apache-2.0 选项，配套加密依赖的许可证见上游项目。[LibADB Android](https://github.com/MuntashirAkon/libadb-android/blob/master/COPYING) · [SPAKE2 Java](https://github.com/MuntashirAkon/spake2-java) · [Conscrypt](https://github.com/google/conscrypt/blob/master/LICENSE) · [Bouncy Castle](https://www.bouncycastle.org/licence/)

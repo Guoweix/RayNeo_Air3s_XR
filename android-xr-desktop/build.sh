@@ -13,7 +13,42 @@ if [[ -n "${JAVA_HOME:-}" ]]; then
 fi
 
 rm -rf "$OUT"
-mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/gen"
+mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/gen" "$OUT/deps" "$OUT/native/lib"
+
+fetch_dependency() {
+    local name="$1" url="$2" hash="$3" file="$PROJ/.deps/$1"
+    mkdir -p "$PROJ/.deps"
+    if [[ ! -f "$file" ]] || ! printf '%s  %s\n' "$hash" "$file" | sha256sum -c --status; then
+        curl --fail --silent --show-error --location --connect-timeout 10 --max-time 120 \
+            "$url" --output "$file.tmp"
+        printf '%s  %s\n' "$hash" "$file.tmp" | sha256sum -c --status
+        mv "$file.tmp" "$file"
+    fi
+}
+
+fetch_dependency libadb.aar \
+    https://jitpack.io/com/github/MuntashirAkon/libadb-android/3.1.1/libadb-android-3.1.1.aar \
+    e6fcb495a20a507ca4a125afc9c554e838a84b3a15fbcc29f7deafd0f88bbb58
+fetch_dependency spake.aar \
+    https://jitpack.io/com/github/MuntashirAkon/spake2-java/spake2-android/2.2.1/spake2-android-2.2.1.aar \
+    8798fb6c04b5d53a6307ed9481e9afe563227abd4e8b9e917c8514fa850071bb
+fetch_dependency conscrypt.aar \
+    https://repo.maven.apache.org/maven2/org/conscrypt/conscrypt-android/2.5.3/conscrypt-android-2.5.3.aar \
+    551ae4e301c571760d1791e647db6ed1dcb10d34dcae7aa12b67f220f2ce98d1
+fetch_dependency bcprov.jar \
+    https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk15to18/1.81/bcprov-jdk15to18-1.81.jar \
+    0ef9c4d9536719aaa1c92a7c694d87981fa9d4d64dd9479cc322a08aebbc651e
+
+for dependency in libadb spake conscrypt; do
+    unzip -p "$PROJ/.deps/$dependency.aar" classes.jar > "$OUT/deps/$dependency.jar"
+done
+for dependency in spake conscrypt; do
+    unzip -oq "$PROJ/.deps/$dependency.aar" 'jni/*/*.so' -d "$OUT/native"
+done
+mv "$OUT/native/jni/"* "$OUT/native/lib/"
+deps=("$OUT/deps/"*.jar "$PROJ/.deps/bcprov.jar")
+compile_classpath="$AJAR"
+for dependency in "${deps[@]}"; do compile_classpath="$compile_classpath:$dependency"; done
 
 echo "[1/7] aapt2 compile resources"
 "$BT/aapt2" compile --dir "$PROJ/res" -o "$OUT/res.zip"
@@ -31,18 +66,19 @@ find "$PROJ/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac \
     -source 1.8 -target 1.8 \
     -bootclasspath "$AJAR" \
-    -classpath "$AJAR" \
+    -classpath "$compile_classpath" \
     -d "$OUT/classes" \
     @"$OUT/sources.txt"
 
 echo "[4/7] d8"
 mapfile -t classes < <(find "$OUT/classes" -name '*.class')
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \
-    --lib "$AJAR" --min-api 30 --output "$OUT/dex" "${classes[@]}"
+    --lib "$AJAR" --min-api 30 --output "$OUT/dex" "${classes[@]}" "${deps[@]}"
 
 echo "[5/7] package classes.dex"
 cp "$OUT/base.apk" "$OUT/app.apk"
-( cd "$OUT/dex" && zip -q "$OUT/app.apk" classes.dex )
+( cd "$OUT/dex" && zip -q "$OUT/app.apk" classes*.dex )
+( cd "$OUT/native" && zip -qr "$OUT/app.apk" lib )
 
 echo "[6/7] zipalign"
 "$BT/zipalign" -f 4 "$OUT/app.apk" "$OUT/app-aligned.apk"

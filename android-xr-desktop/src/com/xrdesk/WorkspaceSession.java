@@ -27,6 +27,10 @@ import java.util.function.Consumer;
 /** Shared, main-thread state for the phone touchpad and the external desktop. */
 final class WorkspaceSession {
     private static final long TRANSITION_TIMEOUT = 5000;
+    private static final ComponentName MIUI_START_CONFIRMATION = new ComponentName(
+            "com.miui.securitycenter", "com.miui.wakepath.ui.ConfirmStartActivity");
+    private static final String ANDROID_PERMISSION_CONFIRMATION =
+            "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity";
     private static WorkspaceSession instance;
 
     static WorkspaceSession get(Context context) {
@@ -149,6 +153,22 @@ final class WorkspaceSession {
 
     boolean isTransitioning() {
         return transition != null || motion != null;
+    }
+
+    boolean tapLaunchConfirmation(int targetDisplay, float x, float y) {
+        if (transition == null || !launchInProgress || motion != null || !hasDisplay(targetDisplay)) {
+            return false;
+        }
+        OwnedTask owned = ownedOnDisplay(transition);
+        XrInputService service = XrInputService.get();
+        ComponentName top = owned == null ? null : owned.info.topActivity;
+        if (service == null || top == null) return false;
+        String pkg = top.getPackageName();
+        boolean permissionDialog = ANDROID_PERMISSION_CONFIRMATION.equals(top.getClassName())
+                && ("com.android.permissioncontroller".equals(pkg)
+                    || "com.google.android.permissioncontroller".equals(pkg));
+        if (!MIUI_START_CONFIRMATION.equals(top) && !permissionDialog) return false;
+        return service.tapForegroundConfirmation(targetDisplay, pkg, x, y);
     }
 
     ArrayList<Workspace> snapshot() {
