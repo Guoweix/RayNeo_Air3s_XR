@@ -194,15 +194,29 @@ public class XrInputService extends AccessibilityService {
     }
 
     boolean tap(int displayId, float x, float y, Runnable completed) {
+        return tap(displayId, x, y, completed, null);
+    }
+
+    boolean tap(int displayId, float x, float y, Runnable completed, Runnable cancelled) {
         Path p = new Path();
         p.moveTo(x, y);
         return dispatch(displayId, new GestureDescription.StrokeDescription(p, 0, 60),
-                completed == null ? null : new GestureResultCallback() {
+                completed == null && cancelled == null ? null : new GestureResultCallback() {
                     @Override
                     public void onCompleted(GestureDescription gesture) {
-                        ui.postDelayed(completed, 100);
+                        if (completed != null) ui.postDelayed(completed, 100);
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gesture) {
+                        if (cancelled != null) cancelled.run();
                     }
                 });
+    }
+
+    boolean isForegroundWindow(int displayId, int windowId) {
+        AccessibilityWindowInfo window = frontApplicationWindow(displayId);
+        return window != null && window.getId() == windowId;
     }
 
     boolean tapForegroundConfirmation(int displayId, String expectedPackage, float x, float y) {

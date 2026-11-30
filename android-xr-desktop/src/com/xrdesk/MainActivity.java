@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
     private Button inputButton;
     private boolean phoneResumed;
     private boolean keyboardRequested;
+    private boolean restoringNativeEditor;
     private float editorX, editorY;
     private AccessibilityNodeInfo selectedField;
     private BrowserActivity selectedToolbar;
@@ -1016,7 +1017,7 @@ public class MainActivity extends Activity {
     }
 
     void glassesFocusChanged() {
-        if (selectedField == null) return;
+        if (selectedField == null || restoringNativeEditor) return;
         AccessibilityNodeInfo focused = focusedEditable();
         if ((focused != null && !selectedField.equals(focused))
                 || !selectedField.refresh() || !selectedField.isFocused()
@@ -1053,6 +1054,7 @@ public class MainActivity extends Activity {
         selectedField = null;
         selectedWebField = null;
         keyboardRequested = false;
+        restoringNativeEditor = false;
         updateInputButton();
         updateKeyboardMode();
     }
@@ -1136,7 +1138,7 @@ public class MainActivity extends Activity {
             statusView.setText("此应用无法保留当前选区");
             return;
         }
-        openKeyboardAtEditor(selection, new Runnable() {
+        openKeyboardAtEditor(selection, field, new Runnable() {
             @Override
             public void run() {
                 AccessibilityNodeInfo focused = focusedEditable();
@@ -1163,27 +1165,58 @@ public class MainActivity extends Activity {
         }, 80);
     }
 
-    private void openKeyboardAtEditor(long selection, Runnable restoreSelection) {
+    private void openKeyboardAtEditor(long selection, AccessibilityNodeInfo field, Runnable restoreSelection) {
         XrInputService service = XrInputService.get();
-        if (service == null || selection != inputSelection || targetDisplayId <= 0) return;
+        int display = targetDisplayId;
+        if (service == null || selection != inputSelection || display <= 0 || restoringNativeEditor) return;
+        int windowId = field.getWindowId();
+        float x = editorX;
+        float y = editorY;
+        restoringNativeEditor = true;
         keyboardRequested = true;
         updateKeyboardMode();
-        Log.i(TAG, "Requesting system keyboard for the original editor on display " + targetDisplayId);
-        ui.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (selection != inputSelection || targetDisplayId <= 0 || XrInputService.get() != service) return;
-                // A real tap lets the original app request the system IME for its own editor.
-                if (!service.tap(targetDisplayId, editorX, editorY, new Runnable() {
-                    @Override
-                    public void run() {
+        Log.i(TAG, "Requesting system keyboard for the original editor on display " + display);
+        Runnable cancel = new Runnable() {
+            @Override public void run() {
+                if (selection != inputSelection) return;
+                clearInputSelection();
+                status("无法打开眼镜上的输入目标");
+            }
+        };
+        Runnable replay = new Runnable() {
+            @Override public void run() {
+                if (selection != inputSelection) return;
+                if (targetDisplayId != display || XrInputService.get() != service
+                        || !service.isForegroundWindow(display, windowId)) {
+                    cancel.run();
+                    return;
+                }
+                if (!service.tap(display, x, y, new Runnable() {
+                    @Override public void run() {
                         if (selection != inputSelection) return;
+                        restoringNativeEditor = false;
                         restoreSelection.run();
+                        glassesFocusChanged();
                     }
-                })) {
-                    keyboardRequested = false;
-                    updateKeyboardMode();
-                    status("无法打开眼镜上的输入目标");
+                }, cancel)) cancel.run();
+            }
+        };
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (selection != inputSelection) return;
+                if (targetDisplayId != display || XrInputService.get() != service
+                        || !service.isForegroundWindow(display, windowId)
+                        || !field.refresh() || !field.isFocused()) {
+                    cancel.run();
+                    return;
+                }
+                // Android 16 can retain the app's rejected IME visibility request.
+                // Clear the editor focus so it sends a hide before the next show request.
+                if (Build.VERSION.SDK_INT >= 36 && field.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)) {
+                    Log.i(TAG, "Cleared native editor focus before renewing its IME request");
+                    ui.postDelayed(replay, 180);
+                } else {
+                    replay.run();
                 }
             }
         }, 80);
@@ -1465,6 +1498,10 @@ public class MainActivity extends Activity {
 
     private void handleBack() {
         if (switchingMode) return;
+        if (restoringNativeEditor) {
+            clearInputSelection();
+            return;
+        }
         if (keyboardRequested) {
             keyboardRequested = false;
             updateKeyboardMode();
