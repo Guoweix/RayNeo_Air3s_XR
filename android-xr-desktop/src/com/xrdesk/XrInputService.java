@@ -46,6 +46,8 @@ public class XrInputService extends AccessibilityService {
     private BackFocus backFocus;
     private WindowManager wm;
     private CursorView cursorView;
+    private CursorView rightCursor;
+    private WindowManager.LayoutParams rightCursorParams;
     private WindowManager.LayoutParams cursorParams;
     private int cursorDisplayId = -1;
 
@@ -546,18 +548,49 @@ public class XrInputService extends AccessibilityService {
         }
     }
 
-    public void moveCursor(float x, float y) {
+    public void moveCursor(float x, float y, int eyeWidth) {
         if (wm == null || cursorView == null || cursorParams == null) return;
         int hotspot = cursorView.hotspotPx;
         cursorParams.x = Math.round(x) - hotspot;
         cursorParams.y = Math.round(y) - hotspot;
+        cursorView.clipToEye(cursorParams.x, eyeWidth);
         try {
             wm.updateViewLayout(cursorView, cursorParams);
+            if (eyeWidth > 0) {
+                if (rightCursor == null) {
+                    CursorView eyeCursor = new CursorView(cursorView.getContext());
+                    rightCursorParams = new WindowManager.LayoutParams();
+                    rightCursorParams.copyFrom(cursorParams);
+                    rightCursorParams.x += eyeWidth;
+                    eyeCursor.clipToEye(cursorParams.x, eyeWidth);
+                    wm.addView(eyeCursor, rightCursorParams);
+                    rightCursor = eyeCursor;
+                } else {
+                    rightCursorParams.x = cursorParams.x + eyeWidth;
+                    rightCursorParams.y = cursorParams.y;
+                    rightCursor.clipToEye(cursorParams.x, eyeWidth);
+                    wm.updateViewLayout(rightCursor, rightCursorParams);
+                }
+            } else {
+                hideRightCursor();
+            }
         } catch (Exception ignored) {
         }
     }
 
+    private void hideRightCursor() {
+        if (wm != null && rightCursor != null) {
+            try {
+                wm.removeView(rightCursor);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        rightCursor = null;
+        rightCursorParams = null;
+    }
+
     public void hideCursor() {
+        hideRightCursor();
         if (wm != null && cursorView != null) {
             try {
                 wm.removeView(cursorView);
@@ -581,12 +614,15 @@ public class XrInputService extends AccessibilityService {
         final int sizePx;
         final int hotspotPx;
         private final float scale;
+        private int clipLeft;
+        private int clipRight;
 
         CursorView(Context context) {
             super(context);
             scale = getResources().getDisplayMetrics().density;
             sizePx = Math.round(36 * scale);
             hotspotPx = Math.round(4 * scale);
+            clipRight = sizePx;
             paint.setStrokeJoin(Paint.Join.ROUND);
             arrow.moveTo(0, 0);
             arrow.lineTo(0, 25);
@@ -598,9 +634,19 @@ public class XrInputService extends AccessibilityService {
             arrow.close();
         }
 
+        void clipToEye(int relativeX, int eyeWidth) {
+            int left = eyeWidth > 0 ? Math.max(0, -relativeX) : 0;
+            int right = eyeWidth > 0 ? Math.min(sizePx, eyeWidth - relativeX) : sizePx;
+            if (left == clipLeft && right == clipRight) return;
+            clipLeft = left;
+            clipRight = right;
+            invalidate();
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
             canvas.save();
+            canvas.clipRect(clipLeft, 0, clipRight, sizePx);
             canvas.translate(hotspotPx, hotspotPx);
             canvas.scale(scale, scale);
             paint.setStyle(Paint.Style.FILL);

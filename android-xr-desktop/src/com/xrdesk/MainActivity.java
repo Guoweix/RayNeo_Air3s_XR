@@ -55,6 +55,12 @@ public class MainActivity extends Activity {
     private DisplayManager displays;
     private boolean deskRequested;
     private int targetDisplayId = -1;
+    private boolean browserRequested;
+    private boolean originalStereo;
+    private boolean switchingMode;
+    private boolean stopAfterSwitch;
+    private boolean browserStereo;
+    private BrowserActivity browser;
     private int dispW = 1920;
     private int dispH = 1080;
 
@@ -121,6 +127,7 @@ public class MainActivity extends Activity {
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override
         public void onDisplayAdded(int id) {
+            if (switchingMode) return;
             if (!deskRequested || targetDisplayId >= 0 || findGlasses() == null) return;
             // Android can bring a different phone task forward when removing the
             // external display. Restore the phone controls for this XR session.
@@ -139,6 +146,12 @@ public class MainActivity extends Activity {
         public void onDisplayRemoved(int id) {
             if (id == targetDisplayId) {
                 detachDesk();
+                if (browserRequested && !switchingMode) {
+                    browserRequested = false;
+                    browserStereo = false;
+                    if (browser != null) browser.finishAndRemoveTask();
+                    restorePhoneControls();
+                }
                 status("副屏已断开，等待重新连接");
             }
         }
@@ -188,6 +201,7 @@ public class MainActivity extends Activity {
         touchSlop = config.getScaledTouchSlop();
         doubleTapSlop = config.getScaledDoubleTapSlop();
         session = WorkspaceSession.get(this);
+        session.controls = this;
         displays = getSystemService(DisplayManager.class);
         displays.registerDisplayListener(displayListener, ui);
         BackInputBridge.setEnabled(true);
@@ -236,6 +250,7 @@ public class MainActivity extends Activity {
         }
         displays.unregisterDisplayListener(displayListener);
         stopDesk();
+        if (session.controls == this) session.controls = null;
     }
 
     // ---- UI ------------------------------------------------------------------
@@ -331,6 +346,7 @@ public class MainActivity extends Activity {
         pad.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View view, MotionEvent event) {
+                if (switchingMode) return true;
                 return onPadTouch(event);
             }
         });
@@ -386,7 +402,8 @@ public class MainActivity extends Activity {
         connectionButton.setText(connected ? "断开连接" : deskRequested ? "取消连接" : "连接眼镜");
         desktopButton.setEnabled(connected);
         desktopButton.setAlpha(connected ? 1f : 0.5f);
-        if (!inputReady) statusView.setText("请先启用 XR Desk 无障碍服务");
+        if (switchingMode) statusView.setText("正在切换眼镜显示模式…");
+        else if (!inputReady) statusView.setText("请先启用 XR Desk 无障碍服务");
         else if (connected) statusView.setText("眼镜已连接  ·  " + dispW + " × " + dispH);
         else statusView.setText(deskRequested ? "等待眼镜连接…" : "眼镜未连接");
         refreshBackSwitch();
@@ -720,7 +737,7 @@ public class MainActivity extends Activity {
                     session.finishHorizontalGesture(gestureCursorX, gestureCursorY, pageDirection, draggingAppPage);
                     draggingAppPage = false;
                 } else if (maxPointers == 3) {
-                    boolean handled = session.finishWorkspaceDrag(gestureDirection != 0);
+                    boolean handled = !browserRequested && session.finishWorkspaceDrag(gestureDirection != 0);
                     if (!handled && gestureDirection != 0) {
                         if (gestureAxis == THREE_VERTICAL) {
                             if (gestureDirection > 0) bringDesktop();
@@ -825,7 +842,7 @@ public class MainActivity extends Activity {
             if (gestureAxis != 0) {
                 boolean horizontal = gestureAxis == THREE_HORIZONTAL;
                 float travel = horizontal ? touchpad.getWidth() : touchpad.getHeight();
-                session.dragWorkspace(horizontal, -displacement / Math.max(1f, travel * (horizontal ? 0.65f : 0.4f)));
+                if (!browserRequested) session.dragWorkspace(horizontal, -displacement / Math.max(1f, travel * (horizontal ? 0.65f : 0.4f)));
             }
             return;
         }
@@ -897,7 +914,7 @@ public class MainActivity extends Activity {
 
     private void resetPad() {
         padTrace.finish("touchpad_reset");
-        if (session != null) session.finishWorkspaceDrag(false);
+        if (session != null && !browserRequested) session.finishWorkspaceDrag(false);
         if (draggingAppPage) {
             session.finishHorizontalGesture(gestureCursorX, gestureCursorY, 0, true);
             draggingAppPage = false;
@@ -913,6 +930,7 @@ public class MainActivity extends Activity {
     // ---- actions -------------------------------------------------------------
 
     private void startDesk() {
+        if (switchingMode || browserRequested) return;
         deskRequested = true;
         Display glasses = findGlasses();
         if (glasses == null) {
@@ -929,15 +947,189 @@ public class MainActivity extends Activity {
         status("已启动到眼镜屏 " + targetDisplayId + " · " + dispW + "×" + dispH);
     }
 
+    void openVrBrowser() {
+        if (browserRequested || switchingMode) return;
+        Display glasses = findGlasses();
+        if (glasses == null || getDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) return;
+        originalStereo = isStereo(glasses);
+        browserRequested = true;
+        if (originalStereo || "ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE)) {
+            launchVrBrowser(glasses);
+        } else {
+            changeGlassesMode(true);
+        }
+    }
+
+    boolean attachVrBrowser(BrowserActivity activity) {
+        Display display = activity.getDisplay();
+        if (!browserRequested || display == null || !session.hasDisplay(display.getDisplayId())) return false;
+        browser = activity;
+        return true;
+    }
+
+    void browserDestroyed(BrowserActivity activity) {
+        if (browser != activity) return;
+        browser = null;
+        if (browserRequested && !activity.isChangingConfigurations()) closeVrBrowser();
+    }
+
+    void leaveVrBrowser() {
+        if (browserRequested) closeVrBrowser();
+    }
+
+    private void closeVrBrowser() {
+        browserRequested = false;
+        BrowserActivity closing = browser;
+        browser = null;
+        if (closing != null) closing.finishAndRemoveTask();
+        browserStereo = false;
+        restorePhoneControls();
+        if (isStereo(findGlasses()) && !originalStereo) changeGlassesMode(false);
+        else returnToDesk(null);
+    }
+
+    private void launchVrBrowser(Display glasses) {
+        browserStereo = isStereo(glasses);
+        targetDisplayId = glasses.getDisplayId();
+        session.stop();
+        session.attachDisplay(targetDisplayId);
+        updateDisplaySize(glasses);
+        setCursor(dispW / 2f, dispH / 2f);
+
+        Intent entry = new Intent(this, BrowserActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        entry.putExtra(BrowserActivity.EXTRA_STEREO, browserStereo);
+        android.app.ActivityOptions options = android.app.ActivityOptions.makeBasic();
+        options.setLaunchDisplayId(targetDisplayId);
+        try {
+            startActivity(entry, options.toBundle());
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (browserRequested && browser == null && !switchingMode) closeVrBrowser();
+                }
+            }, 4_000);
+            Log.i(TAG, "VR browser launch on display " + targetDisplayId + " SBS=" + browserStereo);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "VR browser launch failed", e);
+            closeVrBrowser();
+        }
+    }
+
+    private void changeGlassesMode(boolean stereo) {
+        switchingMode = true;
+        detachDesk();
+        restorePhoneControls();
+        status(stereo ? "正在切换眼镜到 SBS" : "正在恢复眼镜显示模式");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                sendGlassesMode(stereo);
+            }
+        }, "xrdesk-display-mode").start();
+    }
+
+    private void sendGlassesMode(boolean stereo) {
+        boolean sent = false;
+        try {
+            sent = GlassesDisplayMode.switchTo(getApplicationContext(), stereo);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "USB display mode change failed", e);
+        }
+        final boolean commandSent = sent;
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                Display glasses = findGlasses();
+                if (commandSent || (glasses != null && isStereo(glasses) == stereo)) {
+                    waitForGlassesMode(stereo, android.os.SystemClock.uptimeMillis() + 8_000, -1, 0);
+                } else {
+                    switchingMode = false;
+                    browserRequested = false;
+                    returnToDesk("眼镜显示模式切换失败");
+                }
+            }
+        });
+    }
+
+    private void waitForGlassesMode(boolean stereo, long deadline, int previousDisplay, long stableSince) {
+        Display glasses = findGlasses();
+        long now = android.os.SystemClock.uptimeMillis();
+        int matchingDisplay = glasses != null && isStereo(glasses) == stereo ? glasses.getDisplayId() : -1;
+        long since = matchingDisplay == previousDisplay ? stableSince : now;
+        if (matchingDisplay >= 0 && now - since >= 500) {
+            switchingMode = false;
+            restorePhoneControls();
+            Log.i(TAG, "Eye display ready " + matchingDisplay + " SBS=" + stereo);
+            if (stereo && browserRequested && !stopAfterSwitch && !isDestroyed()) {
+                launchVrBrowser(glasses);
+            } else if (stereo && browserRequested) {
+                closeVrBrowser();
+            } else {
+                returnToDesk(null);
+            }
+        } else if (now >= deadline) {
+            switchingMode = false;
+            browserRequested = false;
+            returnToDesk("等待眼镜显示模式超时");
+        } else {
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    waitForGlassesMode(stereo, deadline, matchingDisplay, since);
+                }
+            }, 100);
+        }
+    }
+
+    private void returnToDesk(String error) {
+        browserStereo = false;
+        if (isDestroyed() || stopAfterSwitch) {
+            stopAfterSwitch = false;
+            stopDesk();
+            return;
+        }
+        startDesk();
+        if (error != null) {
+            status(error);
+            if (targetDisplayId >= 0) session.fail(error);
+        }
+    }
+
+    private void restorePhoneControls() {
+        if (isDestroyed() || getDisplay() == null || getDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) return;
+        try {
+            getSystemService(ActivityManager.class).moveTaskToFront(getTaskId(),
+                    ActivityManager.MOVE_TASK_NO_USER_ACTION);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to restore phone controls", e);
+        }
+    }
+
+    private static boolean isStereo(Display display) {
+        if (display == null) return false;
+        Display.Mode mode = display.getMode();
+        return mode.getPhysicalWidth() >= 3 * mode.getPhysicalHeight();
+    }
+
     private void updateDisplaySize(Display display) {
         android.graphics.Point size = new android.graphics.Point();
         display.getRealSize(size);
-        dispW = size.x;
+        dispW = browserStereo ? size.x / 2 : size.x;
         dispH = size.y;
         setCursor(cursorX, cursorY);
     }
 
     private void stopDesk() {
+        if (switchingMode) {
+            stopAfterSwitch = true;
+            return;
+        }
+        if (browserRequested) {
+            stopAfterSwitch = true;
+            closeVrBrowser();
+            return;
+        }
         deskRequested = false;
         detachDesk();
     }
@@ -987,6 +1179,11 @@ public class MainActivity extends Activity {
     }
 
     private void bringDesktop() {
+        if (switchingMode) return;
+        if (browserRequested) {
+            closeVrBrowser();
+            return;
+        }
         if (targetDisplayId < 0) {
             status("请先点“连接眼镜”");
             return;
@@ -995,6 +1192,7 @@ public class MainActivity extends Activity {
     }
 
     private void launchApp(String pkg) {
+        if (switchingMode || browserRequested) return;
         if (targetDisplayId < 0) {
             status("请先点“连接眼镜”");
             return;
@@ -1003,10 +1201,12 @@ public class MainActivity extends Activity {
     }
 
     private void cycleApp(int direction) {
+        if (switchingMode || browserRequested) return;
         session.step(direction);
     }
 
     private void handleBack() {
+        if (switchingMode) return;
         if (session.isTransitioning()) return;
         if (session.isDrawerVisible()) {
             session.dismissDrawer();
@@ -1053,7 +1253,7 @@ public class MainActivity extends Activity {
         if (svc.cursorDisplayId() != targetDisplayId) {
             svc.showCursor(targetDisplayId);
         }
-        svc.moveCursor(cursorX, cursorY);
+        svc.moveCursor(cursorX, cursorY, browserStereo ? dispW : 0);
     }
 
     private void status(final String msg) {

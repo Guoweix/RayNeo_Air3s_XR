@@ -102,6 +102,8 @@ final class WorkspaceSession {
     private long taskRaisedAt;
     private boolean launchInProgress;
     private Intent pendingEntry;
+    MainActivity controls;
+
     private String note = "";
     private int page;
 
@@ -281,6 +283,10 @@ final class WorkspaceSession {
 
     void launch(String pkg) {
         if (pkg == null || !hasDisplay(displayId) || isTransitioning()) return;
+        if (context.getPackageName().equals(pkg)) {
+            if (controls != null) controls.openVrBrowser();
+            return;
+        }
         reconcile();
         for (Workspace workspace : order) {
             if (workspace.pkg.equals(pkg)) {
@@ -289,9 +295,7 @@ final class WorkspaceSession {
             }
         }
 
-        boolean browser = context.getPackageName().equals(pkg);
-        Intent entry = browser ? new Intent(context, BrowserActivity.class)
-                : packages.getLaunchIntentForPackage(pkg);
+        Intent entry = packages.getLaunchIntentForPackage(pkg);
         if (!canHost(entry)) {
             fail("该应用需要独立任务，无法作为可关闭的工作区");
             return;
@@ -878,7 +882,7 @@ final class WorkspaceSession {
         return options.toBundle();
     }
 
-    private void fail(String message) {
+    void fail(String message) {
         note = message;
         if (drawer == null) showDrawer();
         else redraw();

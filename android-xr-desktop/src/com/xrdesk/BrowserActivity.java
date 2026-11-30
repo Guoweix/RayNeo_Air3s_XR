@@ -20,16 +20,23 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
 public final class BrowserActivity extends Activity {
-    static final String LABEL = "浏览器";
+    static final String LABEL = "VR 浏览器";
+    static final String EXTRA_STEREO = "stereo";
     private static final String TAG = "XRDeskWebXR";
     private static final String ORIGIN = "https://xrdesk.local";
     private static final String HOME = ORIGIN + "/index.html";
     private WebView web;
+    private MainActivity controls;
     private UsbImuPoseSource imu;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        controls = WorkspaceSession.get(this).controls;
+        if (controls == null || !controls.attachVrBrowser(this)) {
+            finishAndRemoveTask();
+            return;
+        }
         web = new WebView(this);
         setContentView(web);
         web.setOnApplyWindowInsetsListener(new android.view.View.OnApplyWindowInsetsListener() {
@@ -65,7 +72,8 @@ public final class BrowserActivity extends Activity {
                                             + "base-uri 'none'; frame-ancestors 'none'"),
                                     openPage());
                         }
-                        if (url.equals(ORIGIN + "/runtime.js") || url.equals(ORIGIN + "/test.js")) {
+                        if (url.equals(ORIGIN + "/runtime.js") || url.equals(ORIGIN + "/test.js")
+                                || url.equals(ORIGIN + "/stereo-page.js")) {
                             return new WebResourceResponse("text/javascript", "UTF-8",
                                     getAssets().open("webxr" + url.substring(ORIGIN.length())));
                         }
@@ -104,6 +112,10 @@ public final class BrowserActivity extends Activity {
             // This parser-blocking script runs before the original page scripts.
             String injected = html.substring(0, insertion) + "\n<script src=\"/runtime.js\"></script>"
                     + html.substring(insertion);
+            if (getIntent().getBooleanExtra(EXTRA_STEREO, false)) {
+                injected = injected.replace("<body>", "<body class=\"stereo-page\">")
+                        .replace("</body>", "<script src=\"/stereo-page.js\" defer></script></body>");
+            }
             return new ByteArrayInputStream(injected.getBytes(StandardCharsets.UTF_8));
         }
     }
@@ -119,7 +131,7 @@ public final class BrowserActivity extends Activity {
             public void onReceiveValue(String handled) {
                 if (isFinishing() || isDestroyed() || "true".equals(handled)) return;
                 if (web.canGoBack()) web.goBack();
-                else BrowserActivity.super.onBackPressed();
+                else controls.leaveVrBrowser();
             }
         });
     }
@@ -127,34 +139,47 @@ public final class BrowserActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        if (imu == null) return;
         HeadPoseBridge.INSTANCE.attach(imu);
         imu.start();
     }
 
     @Override
     protected void onStop() {
-        imu.stop();
-        HeadPoseBridge.INSTANCE.detach(imu);
+        if (imu != null) {
+            imu.stop();
+            HeadPoseBridge.INSTANCE.detach(imu);
+        }
         super.onStop();
     }
 
     @Override
     protected void onPause() {
-        web.evaluateJavascript("window.xrDeskEndSession?.()", null);
-        web.onPause();
+        if (web != null) {
+            web.evaluateJavascript("window.xrDeskEndSession?.()", null);
+            web.onPause();
+        }
         super.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (web == null) return;
+        if (getDisplay() == null || getDisplay().getDisplayId() == android.view.Display.DEFAULT_DISPLAY) {
+            finishAndRemoveTask();
+            return;
+        }
         web.onResume();
     }
 
     @Override
     protected void onDestroy() {
-        setContentView(new android.widget.FrameLayout(this));
-        web.destroy();
+        if (web != null) {
+            setContentView(new android.widget.FrameLayout(this));
+            web.destroy();
+        }
+        if (controls != null) controls.browserDestroyed(this);
         super.onDestroy();
     }
 }

@@ -227,7 +227,7 @@ async function start() {
 enter.addEventListener('click', start);
 exit.addEventListener('click', () => session?.end());
 document.querySelector('#check-scroll').addEventListener('click', () => {
-    report(window.scrollY > 0 ? 'PASS page scrolled and button clicked' : 'FAIL expected scrolling');
+    report((document.querySelector('.left-eye-page')?.scrollTop ?? window.scrollY) > 0 ? 'PASS page scrolled and button clicked' : 'FAIL expected scrolling');
 });
 if (location.pathname === '/details.html') {
     document.querySelector('h1').textContent = 'Browser navigation test';

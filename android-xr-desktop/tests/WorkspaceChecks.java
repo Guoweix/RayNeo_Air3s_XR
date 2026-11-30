@@ -233,8 +233,8 @@ public final class WorkspaceChecks extends Instrumentation {
             sendStatus(Activity.RESULT_OK, bundle("XRDESK_BACK_HELPER_START\n"));
             await("ADB shell Back helper registration", () -> onMain(BackInputBridge::isReady));
         }
-        selectAppPage("浏览器");
-        click(glasses, "浏览器");
+        selectAppPage("VR 浏览器");
+        click(glasses, "VR 浏览器");
         awaitNode(glasses, "XR Desk WebXR test");
         String activities = displayDump(shell("dumpsys activity activities"), glasses);
         require(activities.contains("com.xrdesk/.BrowserActivity"), "Browser missing from secondary display");

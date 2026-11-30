@@ -80,7 +80,7 @@ bash back-helper.sh --stop -s <设备序列号>
 XRDESK_BROWSER_ONLY=true bash android-xr-desktop/tests/emulator.sh
 ```
 
-测试从眼镜桌面的「浏览器」入口启动。手机触控板依次打开本地详情页、双指滚动、点击确认按钮、双指轻点返回，再点击页面的 Enter VR。页面会在 XR 帧回调里检查左右眼视图、同一场景的像素视差和模拟姿态变化。脚本采集副屏槽位 1 的画面，然后用双指返回结束会话并确认恢复网页。页面上的 Exit VR 也可以退出会话。
+测试从眼镜桌面的「VR 浏览器」入口启动。手机触控板依次打开本地详情页、双指滚动、点击确认按钮、双指轻点返回，再点击页面的 Enter VR。页面会在 XR 帧回调里检查左右眼视图、同一场景的像素视差和模拟姿态变化。脚本采集副屏槽位 1 的画面，然后用双指返回结束会话并确认恢复网页。页面上的 Exit VR 也可以退出会话。
 
 输出都在 `android-xr-desktop/build/emulator-tests/`：
 
@@ -107,3 +107,9 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 ```
 
 清除模拟输入后优先读取 USB IMU；无有效 USB 样本时继续使用原先的动画姿态。USB 读取只在浏览器可见时运行，协议解析和 Madgwick 融合来自两个 Android 应用共用的源码。真机权限、重连与传感器轴向留待 M4b 验证。
+
+## Air 3s 自动 SBS 切换
+
+在 Air 3s 正常显示模式下打开 XR Desk，在眼镜抽屉点击「VR 浏览器」。等眼镜恢复画面后，确认手机显示触控板，眼镜两眼显示同一网页。移动触控板光标、打开详情链接并滚动，确认两眼光标和页面位置一致。
+
+点 Enter VR 进入双目场景，点 Exit VR 回网页。这两步期间眼镜继续使用 SBS。用三指上滑或手机端「打开桌面」返回 Desk，确认眼镜恢复进入浏览器之前的模式。可通过 `adb shell dumpsys activity activities` 检查手机的 Display #0 和眼镜副屏上的前台 Activity，通过 `adb shell dumpsys display` 检查 Air 3s 的输出尺寸。
