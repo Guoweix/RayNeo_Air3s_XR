@@ -147,4 +147,4 @@ XRDESK_BROWSER_ONLY=true XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh
 XRDESK_INPUT_ONLY=true bash tests/emulator.sh
 ```
 
-专项覆盖独立任务里的原生 EditText、地址栏、内置网页和 B 站网页版搜索。测试临时让副屏编辑器使用手机屏上的 LatinIME，完成后恢复模拟器的原显示策略。报告、键盘截图和窗口日志写在 `build/emulator-tests/`。B 站原生应用和中文选词留到真机复测。
+专项覆盖独立任务里的原生 EditText、地址栏、内置网页和 B 站网页版搜索。测试等收到本次键盘的 `onShown`，并确认原编辑器的输入连接已激活后再按键。单键在 1.5 秒内未生效且原文字未变时重试一次。测试临时让副屏编辑器使用手机屏上的 LatinIME，完成后恢复原显示策略。报告、键盘截图和窗口日志写在 `build/emulator-tests/`。B 站原生应用和中文选词留到真机复测。

@@ -477,13 +477,14 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void openAddressForInputCheck(String url) throws Exception {
-        click(glasses, "输入网址");
-        await("focused address bar", () -> {
-            AccessibilityNodeInfo address = findNode(glasses, "输入网址");
-            return address != null && address.isFocused();
-        });
+        Supplier<AccessibilityNodeInfo> addressField = () -> findNode(glasses, "输入网址");
+        AccessibilityNodeInfo addressBefore = addressField.get();
+        if (addressBefore == null || !addressBefore.refresh() || !addressBefore.isFocused()) {
+            selectEditingField(addressField, "browser address");
+        }
         shell("input -d " + glasses + " keycombination 113 29");
         shell("input -d " + glasses + " text " + url);
+        await("typed browser address " + url, () -> url.equals(editorText(addressField)));
         shell("input -d " + glasses + " keyevent KEYCODE_ENTER");
         if (url.equals("https://www.bilibili.com/")) {
             await("Bilibili HTTPS address", () -> {
@@ -522,26 +523,34 @@ public final class WorkspaceChecks extends Instrumentation {
         String left = initial.substring(0, 2);
         String right = initial.substring(2);
         shell("input -d " + glasses + " keyevent KEYCODE_MOVE_HOME KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT");
+        String editorPackage = inputOnly ? field.get().getPackageName().toString() : "";
+        String shownBefore = inputOnly ? lastImeShown(editorPackage) : "";
         tapPhoneControl("输入");
         awaitImeAllowed();
         if (inputOnly) {
             verifyOpenIme(scenario);
+            await("new ImeTracker onShown for " + scenario,
+                    () -> !lastImeShown(editorPackage).equals(shownBefore));
+            awaitServedEditor(field, editorPackage, 2, 2);
             sendStatus(Activity.RESULT_OK, bundle("XRDESK_IME_STATE " + scenario + "\n"));
         }
-        // Wait for the accessibility gesture and the original selection restoration.
-        SystemClock.sleep(450);
         if (inputOnly) {
-            tapLatinKey(129, 805);
-            tapLatinKey(236, 673);
+            typeLatinKey(field, initial, left + "x" + right, 129, 805);
+            typeLatinKey(field, left + "x" + right, left + "xy" + right, 236, 673);
         } else {
+            // Wait for the accessibility gesture and the original selection restoration.
+            SystemClock.sleep(450);
             shell("input -d " + glasses + " text xy");
         }
         awaitNode(glasses, left + "xy" + right);
-        if (inputOnly) tapLatinKey(401, 805);
+        if (inputOnly) typeLatinKey(field, left + "xy" + right, left + "x" + right, 401, 805);
         else shell("input -d " + glasses + " keyevent KEYCODE_DEL");
         awaitNode(glasses, left + "x" + right);
         shell("input -d " + glasses + " keycombination 59 21");
-        if (inputOnly) tapLatinKey(86, 805);
+        if (inputOnly) {
+            awaitServedEditor(field, editorPackage, 2, 3);
+            typeLatinKey(field, left + "x" + right, left + "z" + right, 86, 805);
+        }
         else shell("input -d " + glasses + " text z");
         awaitNode(glasses, left + "z" + right);
         if (inputOnly) {
@@ -586,10 +595,14 @@ public final class WorkspaceChecks extends Instrumentation {
             cursor(bounds.left + Math.min(28, bounds.width() / 2), bounds.centerY());
             phoneOrigin(0, 0);
             tapPhone();
+            // The touchpad defers a single tap until the double-tap window has closed.
+            SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout());
             long deadline = SystemClock.uptimeMillis() + 2000;
             do {
                 AccessibilityNodeInfo button = findNode(0, "输入");
-                if (button != null && button.isEnabled()) return;
+                AccessibilityNodeInfo focused = field.get();
+                if (button != null && button.isEnabled() && focused != null
+                        && focused.refresh() && focused.isFocused()) return;
                 SystemClock.sleep(100);
             } while (SystemClock.uptimeMillis() < deadline);
         }
@@ -619,6 +632,63 @@ public final class WorkspaceChecks extends Instrumentation {
         int x = Math.round(portraitX * size.x / 430f);
         int y = Math.round(portraitY * size.y / 955f);
         shell("input -d 0 tap " + x + " " + y);
+    }
+
+    private String lastImeShown(String editorPackage) throws IOException {
+        String last = "";
+        for (String line : shell("logcat -d -s ImeTracker:I").split("\n")) {
+            if (line.contains("ImeTracker: " + editorPackage + ":") && line.endsWith(": onShown")) {
+                last = line;
+            }
+        }
+        return last;
+    }
+
+    private void awaitServedEditor(Supplier<AccessibilityNodeInfo> field, String editorPackage,
+                                   int start, int end) throws Exception {
+        Pattern connection = Pattern.compile("(?m)^ +mServedView=[^\n]+\n"
+                + "(?:(?!^ +mServedView=)[^\n]*\n)*?^ +mServedInputConnection=.*finished=false"
+                + ".*isActive\\(\\)=true.*$");
+        await("active served input connection and selection " + start + ".." + end, () -> {
+            AccessibilityNodeInfo editor = field.get();
+            if (editor == null || !editor.refresh() || !editor.isFocused()) return false;
+            int first = editor.getTextSelectionStart();
+            int last = editor.getTextSelectionEnd();
+            if (Math.min(first, last) != start || Math.max(first, last) != end) return false;
+            String ime = shell("dumpsys input_method");
+            Matcher served = connection.matcher(ime);
+            while (served.find()) {
+                if (served.group().contains("mServedConnecting=false")
+                        && served.group().contains("packageName=" + editorPackage + " ")
+                        && ime.contains("mInputStarted=true mInputViewStarted=true")
+                        && ime.contains("mIsInputViewShown=true")) return true;
+            }
+            return false;
+        });
+    }
+
+    private void typeLatinKey(Supplier<AccessibilityNodeInfo> field, String before, String expected,
+                              int x, int y) throws Exception {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            String actual = editorText(field);
+            if (expected.equals(actual)) return;
+            require(before.equals(actual), "Unexpected editor text before LatinIME key: " + actual);
+            tapLatinKey(x, y);
+            long deadline = SystemClock.uptimeMillis() + 1500;
+            do {
+                if (expected.equals(editorText(field))) return;
+                SystemClock.sleep(100);
+            } while (SystemClock.uptimeMillis() < deadline);
+            if (attempt == 1) android.util.Log.i("XRDeskChecks", "Retrying one unobserved LatinIME key");
+        }
+        String actual = editorText(field);
+        require(expected.equals(actual), "LatinIME key was not reflected after two attempts: " + actual);
+    }
+
+    private String editorText(Supplier<AccessibilityNodeInfo> field) {
+        AccessibilityNodeInfo editor = field.get();
+        return editor != null && editor.refresh() && editor.getText() != null
+                ? editor.getText().toString() : "";
     }
 
     private void awaitImeAllowed() throws Exception {
