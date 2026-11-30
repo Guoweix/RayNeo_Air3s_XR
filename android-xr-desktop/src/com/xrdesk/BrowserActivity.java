@@ -17,6 +17,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.widget.ImageView;
@@ -32,6 +33,8 @@ import android.webkit.WebBackForwardList;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -41,6 +44,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,10 +57,15 @@ public final class BrowserActivity extends Activity {
     private static final String VIDEO = "https://cdn.aframe.io/360-video-boilerplate/video/city.mp4";
     private static final String TEST_PAGE = ORIGIN + "/index.html";
     private static final String HOME = "https://www.google.com/";
+    private static final String BOOKMARKS_KEY = "bookmarks";
     private static final Pattern CHROME_VERSION = Pattern.compile("\\bChrome/([0-9.]+)");
     private final Handler ui = new Handler();
     private final ArrayList<String> history = new ArrayList<>();
     private final ArrayList<LinearLayout> toolbars = new ArrayList<>();
+    private final ArrayList<Button> bookmarkButtons = new ArrayList<>();
+    private final ArrayList<LinearLayout> bookmarkBars = new ArrayList<>();
+    private final ArrayList<HorizontalScrollView> bookmarkScrolls = new ArrayList<>();
+    private final LinkedHashMap<String, String> bookmarks = new LinkedHashMap<>();
     private int historyIndex = -1;
     private boolean restoringHistory;
     private boolean resumed;
@@ -67,6 +77,7 @@ public final class BrowserActivity extends Activity {
     private View externalContainer;
     private WebView active;
     private FrameLayout contents;
+    private LinearLayout bookmarkRow;
     private ImageView mirror;
     private Bitmap visibleCopy;
     private Bitmap nextCopy;
@@ -95,6 +106,11 @@ public final class BrowserActivity extends Activity {
         LinearLayout toolbar = new LinearLayout(this);
         for (int eye = 0; eye < (stereo ? 2 : 1); eye++) addToolbar(toolbar, eye == 0);
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(56)));
+        bookmarkRow = new LinearLayout(this);
+        for (int eye = 0; eye < toolbars.size(); eye++) addBookmarkBar(eye == 0);
+        root.addView(bookmarkRow, new LinearLayout.LayoutParams(-1, dp(44)));
+        loadBookmarks();
+        renderBookmarks();
         contents = new FrameLayout(this);
         root.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -191,6 +207,9 @@ public final class BrowserActivity extends Activity {
         addButton(bar, "刷新", "刷新", interactive, new Runnable() {
             @Override public void run() { active.reload(); }
         }, dp(64));
+        bookmarkButtons.add(addButton(bar, "☆", "收藏当前页", interactive, new Runnable() {
+            @Override public void run() { toggleBookmark(); }
+        }, dp(48)));
         addButton(bar, "回正", "回正", interactive, new Runnable() {
             @Override
             public void run() {
@@ -270,8 +289,8 @@ public final class BrowserActivity extends Activity {
                 .showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
     }
 
-    private void addButton(LinearLayout bar, String text, String label, boolean interactive,
-                           Runnable action, int width) {
+    private Button addButton(LinearLayout bar, String text, String label, boolean interactive,
+                             Runnable action, int width) {
         Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
         button.setText(text);
         button.setTextColor(0xfff1f7ff);
@@ -300,6 +319,7 @@ public final class BrowserActivity extends Activity {
         size.setMarginStart(dp(2));
         size.setMarginEnd(dp(2));
         bar.addView(button, size);
+        return button;
     }
 
     private GradientDrawable toolbarSurface(int fill, int border) {
@@ -312,6 +332,100 @@ public final class BrowserActivity extends Activity {
 
     private int dp(int pixels) {
         return Math.round(pixels * getResources().getDisplayMetrics().density);
+    }
+
+    private void addBookmarkBar(boolean interactive) {
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(0xff17283e);
+        scroll.setHorizontalScrollBarEnabled(false);
+        if (interactive) {
+            scroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+                @Override
+                public void onScrollChange(View view, int x, int y, int previousX, int previousY) {
+                    if (bookmarkScrolls.size() == 2) bookmarkScrolls.get(1).scrollTo(x, 0);
+                }
+            });
+        } else {
+            scroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        LinearLayout bar = new LinearLayout(this);
+        bar.setPadding(dp(6), dp(2), dp(6), dp(4));
+        scroll.addView(bar, new FrameLayout.LayoutParams(-2, -1));
+        bookmarkRow.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
+        bookmarkScrolls.add(scroll);
+        bookmarkBars.add(bar);
+    }
+
+    private void loadBookmarks() {
+        String value = getPreferences(MODE_PRIVATE).getString(BOOKMARKS_KEY, "[]");
+        try {
+            JSONArray saved = new JSONArray(value);
+            for (int index = 0; index < saved.length(); index++) {
+                JSONObject item = saved.optJSONObject(index);
+                if (item == null) continue;
+                String url = item.optString("url");
+                if (isHttps(url)) bookmarks.put(url, item.optString("title", url));
+            }
+        } catch (JSONException e) {
+            Log.w(TAG, "Unable to read saved bookmarks", e);
+        }
+    }
+
+    private void saveBookmarks() {
+        JSONArray saved = new JSONArray();
+        for (Map.Entry<String, String> item : bookmarks.entrySet()) {
+            JSONObject entry = new JSONObject();
+            try {
+                entry.put("url", item.getKey());
+                entry.put("title", item.getValue());
+            } catch (JSONException e) {
+                Log.w(TAG, "Unable to encode a bookmark", e);
+                continue;
+            }
+            saved.put(entry);
+        }
+        getPreferences(MODE_PRIVATE).edit().putString(BOOKMARKS_KEY, saved.toString()).apply();
+        renderBookmarks();
+        updateBookmarkButtons();
+    }
+
+    private void toggleBookmark() {
+        String url = currentAddress();
+        if (bookmarks.remove(url) == null) {
+            String title = active.getTitle();
+            bookmarks.put(url, TextUtils.isEmpty(title) ? url : title);
+        }
+        saveBookmarks();
+    }
+
+    private void renderBookmarks() {
+        bookmarkRow.setVisibility(bookmarks.isEmpty() ? View.GONE : View.VISIBLE);
+        for (int eye = 0; eye < bookmarkBars.size(); eye++) {
+            LinearLayout bar = bookmarkBars.get(eye);
+            bar.removeAllViews();
+            for (Map.Entry<String, String> bookmark : bookmarks.entrySet()) {
+                String title = bookmark.getValue();
+                String url = bookmark.getKey();
+                addButton(bar, title, "打开收藏 " + title, eye == 0, new Runnable() {
+                    @Override public void run() { openAddress(url); }
+                }, dp(184));
+                addButton(bar, "×", "删除收藏 " + title, eye == 0, new Runnable() {
+                    @Override public void run() {
+                        bookmarks.remove(url);
+                        saveBookmarks();
+                    }
+                }, dp(44));
+            }
+        }
+    }
+
+    private void updateBookmarkButtons() {
+        boolean saved = bookmarks.containsKey(currentAddress());
+        for (Button button : bookmarkButtons) {
+            button.setText(saved ? "★" : "☆");
+            button.setContentDescription(saved ? "取消收藏当前页" : "收藏当前页");
+        }
     }
 
     String currentAddress() {
@@ -329,6 +443,7 @@ public final class BrowserActivity extends Activity {
                 address.setText(currentAddress());
             }
         }
+        updateBookmarkButtons();
     }
 
     private static boolean isHttps(String url) {

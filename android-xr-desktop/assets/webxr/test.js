@@ -234,7 +234,8 @@ document.querySelector('#check-scroll').addEventListener('click', () => {
     report((document.querySelector('.left-eye-page')?.scrollTop ?? window.scrollY) > 0 ? 'PASS page scrolled and button clicked' : 'FAIL expected scrolling');
 });
 if (location.pathname === '/details.html') {
-    document.querySelector('h1').textContent = 'Browser navigation test';
+    document.title = 'Browser navigation test';
+    document.querySelector('h1').textContent = document.title;
     const fieldLabel = document.createElement('label');
     fieldLabel.textContent = 'Browser test input ';
     const field = document.createElement('input');

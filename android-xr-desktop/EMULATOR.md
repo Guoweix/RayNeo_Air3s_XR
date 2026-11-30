@@ -128,6 +128,8 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 
 浏览器首次打开 Google，工具栏的「首页」回到 Google，「刷新」重新加载当前页。内置 WebXR 入口仍可通过地址栏打开 `https://xrdesk.local/`。浏览器默认使用桌面 UA，可用 `XRDESK_BROWSER_DEFAULTS=true bash tests/emulator.sh` 验证 Google 首页、页面内的 UA 断言和刷新。
 
+点工具栏的空心星收藏当前页。收藏栏会显示保存的页面，点名称打开，点旁边的「×」删除。收藏保存在本机。用 `XRDESK_BOOKMARK_CHECKS=true bash tests/emulator.sh` 验证添加、跳转、重启后保留及删除。
+
 ```bash
 XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
 XRDESK_BROWSER_ONLY=true XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh

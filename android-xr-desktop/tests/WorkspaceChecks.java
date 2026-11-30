@@ -40,6 +40,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private long downTime;
     private boolean browserOnly;
     private boolean browserDefaults;
+    private String bookmarkPhase;
     private boolean imuChecks;
     private boolean inputOnly;
     private int originalImePolicy = -1;
@@ -54,7 +55,9 @@ public final class WorkspaceChecks extends Instrumentation {
         imuChecks = args != null && "true".equals(args.getString("imuChecks"));
         inputOnly = args != null && "true".equals(args.getString("inputOnly"));
         browserDefaults = args != null && "true".equals(args.getString("browserDefaults"));
-        browserOnly = browserDefaults || imuChecks || args != null && "true".equals(args.getString("browserOnly"));
+        bookmarkPhase = args == null ? "" : args.getString("bookmarkPhase", "");
+        browserOnly = browserDefaults || !bookmarkPhase.isEmpty() || imuChecks
+                || args != null && "true".equals(args.getString("browserOnly"));
         start();
     }
 
@@ -93,7 +96,8 @@ public final class WorkspaceChecks extends Instrumentation {
                 return;
             }
             if (browserOnly) {
-                if (browserDefaults) checkBrowserDefaults();
+                if (!bookmarkPhase.isEmpty()) checkBookmarks();
+                else if (browserDefaults) checkBrowserDefaults();
                 else checkBrowser();
                 result.putString("stream", "\nXR Desk emulator checks passed.\n");
                 finish(Activity.RESULT_OK, result);
@@ -417,6 +421,41 @@ public final class WorkspaceChecks extends Instrumentation {
             return "www.google.com".equals(android.net.Uri.parse(address.getText().toString()).getHost())
                     && findEditableOnGlasses() != null;
         });
+    }
+
+    private void checkBookmarks() throws Exception {
+        String details = "https://xrdesk.local/details.html";
+        String title = "Browser navigation test";
+        String open = "打开收藏 " + title;
+        String remove = "删除收藏 " + title;
+        launchBrowserFromGrid();
+        if ("save".equals(bookmarkPhase)) {
+            openAddressForInputCheck(details);
+            awaitNode(glasses, title);
+            if (findNode(glasses, "取消收藏当前页") != null) click(glasses, "取消收藏当前页");
+            click(glasses, "收藏当前页");
+            awaitNode(glasses, open);
+            openAddressForInputCheck(BUNDLED_HOME);
+            click(glasses, open);
+            awaitNode(glasses, details);
+            awaitNode(glasses, title);
+            passed("add the current page to the bookmark bar and navigate to it");
+        } else {
+            await("bookmark bar after the fullscreen transition", () -> {
+                AccessibilityNodeInfo address = findNode(glasses, "输入网址");
+                if (address == null) return false;
+                Rect bounds = new Rect();
+                address.getBoundsInScreen(bounds);
+                return bounds.top <= 16;
+            });
+            click(glasses, open);
+            awaitNode(glasses, details);
+            awaitNode(glasses, title);
+            click(glasses, remove);
+            await("bookmark removed", () -> findNode(glasses, open) == null);
+            awaitNode(glasses, "收藏当前页");
+            passed("bookmark restored after restarting XR Desk and removed from the bar");
+        }
     }
 
     private void checkInputScenarios() throws Exception {

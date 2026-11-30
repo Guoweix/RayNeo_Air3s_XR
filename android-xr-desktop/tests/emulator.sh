@@ -22,7 +22,8 @@ device() {
 }
 
 BROWSER_ONLY="${XRDESK_BROWSER_ONLY:-false}"
-if [[ "${XRDESK_IMU_CHECKS:-false}" == true || "${XRDESK_BROWSER_DEFAULTS:-false}" == true ]]; then
+if [[ "${XRDESK_IMU_CHECKS:-false}" == true || "${XRDESK_BROWSER_DEFAULTS:-false}" == true \
+        || "${XRDESK_BOOKMARK_CHECKS:-false}" == true ]]; then
     BROWSER_ONLY=true
 fi
 
@@ -113,13 +114,24 @@ elif [[ "$BROWSER_ONLY" == true ]]; then
     mkdir -p "$OUT/sbs"
 fi
 add_secondary
-device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPUT_ONLY:-false}" \
-    -e browserDefaults "${XRDESK_BROWSER_DEFAULTS:-false}" \
-    -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
-    -e imuChecks "${XRDESK_IMU_CHECKS:-false}" \
-    -e browserOnly "$BROWSER_ONLY" \
-    -e backHelperOnly "${XRDESK_BACK_HELPER_ONLY:-false}" com.xrdesk.checks/com.xrdesk.WorkspaceChecks \
-    | tee "$OUT/results.txt" | while IFS= read -r line; do
+run_checks() {
+    device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPUT_ONLY:-false}" \
+        -e browserDefaults "${XRDESK_BROWSER_DEFAULTS:-false}" \
+        -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
+        -e imuChecks "${XRDESK_IMU_CHECKS:-false}" \
+        -e browserOnly "$BROWSER_ONLY" \
+        -e backHelperOnly "${XRDESK_BACK_HELPER_ONLY:-false}" \
+        "$@" com.xrdesk.checks/com.xrdesk.WorkspaceChecks
+}
+{
+    if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true ]]; then
+        run_checks -e bookmarkPhase save
+        device shell am force-stop com.xrdesk
+        run_checks -e bookmarkPhase restore
+    else
+        run_checks
+    fi
+} | tee "$OUT/results.txt" | while IFS= read -r line; do
         line="${line%$'\r'}"
         printf '%s\n' "$line"
         case "$line" in
@@ -155,6 +167,9 @@ device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPU
         esac
     done
 grep -Eq '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt"
+if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true ]]; then
+    [[ "$(grep -Ec '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt")" == 2 ]]
+fi
 
 
 if [[ "${XRDESK_BACK_HELPER_ONLY:-false}" == true ]]; then
