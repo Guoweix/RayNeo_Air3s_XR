@@ -1,8 +1,11 @@
 package com.xrdesk;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -87,7 +90,7 @@ public final class BrowserActivity extends Activity {
         root.setBackgroundColor(0xff122034);
         LinearLayout toolbar = new LinearLayout(this);
         for (int eye = 0; eye < (stereo ? 2 : 1); eye++) addToolbar(toolbar, eye == 0);
-        root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(48)));
+        root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(56)));
         contents = new FrameLayout(this);
         root.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -172,7 +175,8 @@ public final class BrowserActivity extends Activity {
     private void addToolbar(LinearLayout container, boolean interactive) {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(0xff1c3049);
+        bar.setBackgroundColor(0xff17283e);
+        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
         container.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
         addButton(bar, "‹", "后退", interactive, new Runnable() { public void run() { navigateHistory(-1); } }, dp(44));
         addButton(bar, "›", "前进", interactive, new Runnable() { public void run() { navigateHistory(1); } }, dp(44));
@@ -196,12 +200,15 @@ public final class BrowserActivity extends Activity {
         field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         field.setTextSize(14);
         field.setTextColor(0xfff1f7ff);
-        field.setBackgroundColor(0xff2c435e);
-        field.setPadding(dp(8), 0, dp(8), 0);
+        field.setBackground(toolbarSurface(0xff243d57, 0xff49617b));
+        field.setPadding(dp(12), 0, dp(12), 0);
         field.setFocusable(interactive);
         field.setClickable(interactive);
         field.setCursorVisible(interactive);
-        bar.addView(field, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
+        size.setMarginStart(dp(4));
+        size.setMarginEnd(dp(4));
+        bar.addView(field, size);
         if (!interactive) {
             rightAddress = field;
             return;
@@ -258,8 +265,9 @@ public final class BrowserActivity extends Activity {
         Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
         button.setText(text);
         button.setTextColor(0xfff1f7ff);
-        button.setBackgroundColor(width == 0 ? 0xff2c435e : android.graphics.Color.TRANSPARENT);
-        if (width == 0) button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setTextSize(text.length() == 1 ? 24 : 14);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x407ccacc),
+                toolbarSurface(0xff223850, 0), null));
         button.setContentDescription(label);
         button.setSingleLine();
         button.setEllipsize(TextUtils.TruncateAt.END);
@@ -278,7 +286,18 @@ public final class BrowserActivity extends Activity {
             button.setClickable(false);
             button.setFocusable(false);
         }
-        bar.addView(button, new LinearLayout.LayoutParams(width, -1, width == 0 ? 1 : 0));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(width, -1);
+        size.setMarginStart(dp(2));
+        size.setMarginEnd(dp(2));
+        bar.addView(button, size);
+    }
+
+    private GradientDrawable toolbarSurface(int fill, int border) {
+        GradientDrawable surface = new GradientDrawable();
+        surface.setColor(fill);
+        surface.setCornerRadius(dp(9));
+        if (border != 0) surface.setStroke(dp(1), border);
+        return surface;
     }
 
     private int dp(int pixels) {

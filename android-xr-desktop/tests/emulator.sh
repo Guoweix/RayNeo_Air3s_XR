@@ -92,8 +92,11 @@ package_test "$OUT/runner.xml" "$OUT/runner/dex" runner
 
 device shell input keyevent 82
 device shell settings delete global overlay_display_devices
+browser_width="${XRDESK_BROWSER_WIDTH:-1920}"
+if [[ "$BROWSER_ONLY" != true ]]; then browser_width=1920; fi
+[[ "$browser_width" == 1920 || "$browser_width" == 3840 ]]
 add_secondary() {
-    device emu multidisplay add 1 1920 1080 160 0 | tr -d '\r' | grep -qx OK
+    device emu multidisplay add 1 "$browser_width" 1080 160 0 | tr -d '\r' | grep -qx OK
 }
 if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then
     device shell am force-stop com.xrdesk
@@ -102,7 +105,7 @@ if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then
 elif [[ "$BROWSER_ONLY" == true ]]; then
     device shell am force-stop com.xrdesk
     device emu multidisplay del 1
-    device shell rm -f /data/local/tmp/xrdesk-browser-captured
+    device shell rm -f /data/local/tmp/xrdesk-browser-captured /data/local/tmp/xrdesk-browser-ui-captured
     device logcat -c
     trap 'device logcat -d -s XRDeskWebXR:I > "$OUT/webxr-page.log" || true' EXIT
     mkdir -p "$OUT/sbs"
@@ -126,6 +129,13 @@ device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPU
                 test -s "$capture"
                 mv "$capture" "$OUT/webxr-sbs.png"
                 device shell 'echo ok > /data/local/tmp/xrdesk-browser-captured'
+                ;;
+            XRDESK_BROWSER_UI_SCREENSHOT)
+                device emu screenrecord screenshot --display 1 "$OUT/sbs"
+                capture="$(find "$OUT/sbs" -maxdepth 1 -name '*.png' -print -quit)"
+                test -s "$capture"
+                mv "$capture" "$OUT/webxr-browser-ui-$browser_width.png"
+                device shell 'echo ok > /data/local/tmp/xrdesk-browser-ui-captured'
                 ;;
             "XRDESK_IME_STATE "*)
                 scenario="${line#XRDESK_IME_STATE }"

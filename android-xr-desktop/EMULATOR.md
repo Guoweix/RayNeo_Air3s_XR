@@ -126,6 +126,13 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 
 外部 HTTPS 网页以双眼平面预览显示。内置 WebXR 场景和 360° 基准继续使用自己的双目渲染和头部姿态。模拟器可用 `XRDESK_IMU_CHECKS=true bash tests/emulator.sh` 检查前进、后退和回正。
 
+```bash
+XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
+XRDESK_BROWSER_ONLY=true XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh
+```
+
+浏览器专项检查有效网址、无效网址提示、历史按钮状态、Enter VR 和 Exit VR，以及从浏览器返回 Desk。截图分别写到 `build/emulator-tests/webxr-browser-ui-1920.png` 和 `build/emulator-tests/webxr-browser-ui-3840.png`。第二条命令用 3840×1080 副屏模拟眼镜 SBS 的平面界面。
+
 ## 手机端文字输入
 
 在眼镜上点网页文本框、浏览器地址栏或 Android 应用中的文本框，定位光标并点亮手机端的「输入」。再点「输入」向系统请求键盘。文字通过目标应用的系统输入连接直接进入原编辑器，光标位置和选区由原编辑器管理。

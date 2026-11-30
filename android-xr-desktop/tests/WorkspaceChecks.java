@@ -285,6 +285,21 @@ public final class WorkspaceChecks extends Instrumentation {
         awaitNode(glasses, "XR Desk WebXR test");
         String activities = displayDump(shell("dumpsys activity activities"), glasses);
         require(activities.contains("com.xrdesk/.BrowserActivity"), "Browser missing from secondary display");
+        requireHistoryState(false, false);
+        click(glasses, "输入网址");
+        await("focused address bar for invalid URL", () -> {
+            AccessibilityNodeInfo address = findNode(glasses, "输入网址");
+            return address != null && address.isFocused();
+        });
+        shell("input -d " + glasses + " keycombination 113 29");
+        shell("input -d " + glasses + " text ftp://example.invalid");
+        shell("input -d " + glasses + " keyevent KEYCODE_ENTER");
+        await("invalid URL error on original address bar", () -> {
+            AccessibilityNodeInfo address = findNode(glasses, "输入网址");
+            return address != null && "请输入有效的 HTTPS 网址".contentEquals(
+                    address.getError() == null ? "" : address.getError());
+        });
+        requireHistoryState(false, false);
 
         click(glasses, "输入网址");
         await("address enables phone input", () -> {
@@ -297,6 +312,7 @@ public final class WorkspaceChecks extends Instrumentation {
         shell("input -d " + glasses + " text https://xrdesk.local/details.html");
         shell("input -d " + glasses + " keyevent KEYCODE_ENTER");
         awaitNode(glasses, "https://xrdesk.local/details.html");
+        requireHistoryState(true, false);
         passed("browser address edited directly on the glasses");
 
         awaitNode(glasses, "Browser navigation test");
@@ -312,11 +328,21 @@ public final class WorkspaceChecks extends Instrumentation {
                 shell("logcat -d -s XRDeskWebXR:I").contains("PASS page scrolled and button clicked"));
         tapBackOnPhone();
         awaitNode(glasses, "XR Desk WebXR test");
+        requireHistoryState(false, true);
         click(glasses, "前进");
         awaitNode(glasses, "https://xrdesk.local/details.html");
+        requireHistoryState(true, false);
         click(glasses, "后退");
         awaitNode(glasses, "XR Desk WebXR test");
+        requireHistoryState(false, true);
         passed("browser grid launch, navigation, touchpad scroll, Back and Forward");
+        passed("invalid URL stays on the original page with an address error");
+        cursor(900, 430);
+        // The emulator can capture the previous compositor frame during history navigation.
+        SystemClock.sleep(900);
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_BROWSER_UI_SCREENSHOT\n"));
+        await("host browser UI capture", () ->
+                shell("cat /data/local/tmp/xrdesk-browser-ui-captured").trim().equals("ok"));
 
         if (imuChecks) {
             click(glasses, "Check head pose");
@@ -337,10 +363,21 @@ public final class WorkspaceChecks extends Instrumentation {
         }
         sendStatus(Activity.RESULT_OK, bundle("XRDESK_BROWSER_SCREENSHOT\n"));
         await("host SBS capture", () -> shell("cat /data/local/tmp/xrdesk-browser-captured").trim().equals("ok"));
-        tapBackOnPhone();
+        click(glasses, "Exit VR");
         awaitNode(glasses, "PASS session ended; Web page restored");
         require(findNode(0, "XR 触控板") != null, "XR session displaced the phone touchpad");
+        tapPhoneControl("打开桌面");
+        await("Desk after leaving the browser", this::drawerVisible);
         passed("immersive-vr, stereo framebuffer and Back to the Web page");
+    }
+
+    private void requireHistoryState(boolean back, boolean forward) throws Exception {
+        await("Back and Forward availability " + back + "/" + forward, () -> {
+            AccessibilityNodeInfo previous = findNode(glasses, "后退");
+            AccessibilityNodeInfo next = findNode(glasses, "前进");
+            return previous != null && next != null && previous.isEnabled() == back
+                    && next.isEnabled() == forward;
+        });
     }
 
     private void checkInputScenarios() throws Exception {

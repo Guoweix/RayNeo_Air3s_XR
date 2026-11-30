@@ -14,14 +14,15 @@ button { font: inherit; padding: 8px 16px; }
 .right-eye-exit { left: calc(50% + 12px) !important; pointer-events: none; }
 
 .vr-primary {
-    min-height: 48px;
-    padding: 10px 24px;
-    border: 1px solid #9bdacf;
-    border-radius: 12px;
-    background: #9bdacf;
-    color: #102c2d;
-    font-weight: 650;
+    min-height: 46px;
+    padding: 8px 24px;
+    border: 1px solid #88dad0;
+    border-radius: 24px;
+    background: #88dad0;
+    color: #082e35;
+    font-weight: 700;
     cursor: pointer;
 }
 .vr-primary:focus-visible { outline: 3px solid #e5faff; outline-offset: 3px; }
+.vr-primary:hover { background: #a6f0e6; }
 .vr-primary:disabled { opacity: 0.55; cursor: default; }
