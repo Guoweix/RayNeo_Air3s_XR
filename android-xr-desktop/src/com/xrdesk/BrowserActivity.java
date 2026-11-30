@@ -68,6 +68,7 @@ public final class BrowserActivity extends Activity {
     private final ArrayList<String> recentVisits = new ArrayList<>();
     private final ArrayList<LinearLayout> toolbars = new ArrayList<>();
     private final ArrayList<Button> bookmarkButtons = new ArrayList<>();
+    private final ArrayList<Button> zoomLabels = new ArrayList<>();
     private final ArrayList<LinearLayout> bookmarkBars = new ArrayList<>();
     private final ArrayList<HorizontalScrollView> bookmarkScrolls = new ArrayList<>();
     private final LinkedHashMap<String, String> bookmarks = new LinkedHashMap<>();
@@ -96,6 +97,9 @@ public final class BrowserActivity extends Activity {
         Bitmap nextCopy;
         boolean copying;
         boolean destroyed;
+        int bundledZoom = 100;
+        float externalBaseScale;
+        float externalScale;
 
         String address() {
             return historyIndex >= 0 ? history.get(historyIndex) : HOME;
@@ -184,6 +188,11 @@ public final class BrowserActivity extends Activity {
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
                 recordVisit(owner, view, url, reload);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (!owner.destroyed && url.equals(view.getUrl()) && isPage(url)) applyBundledZoom(owner);
             }
 
             @Override
@@ -351,6 +360,15 @@ public final class BrowserActivity extends Activity {
                 else closeFind();
             }
         }, dp(64));
+        addButton(bar, "−", "缩小页面", interactive, new Runnable() {
+            @Override public void run() { changePageZoom(-25); }
+        }, dp(44));
+        zoomLabels.add(addButton(bar, "100%", "重置缩放", interactive, new Runnable() {
+            @Override public void run() { changePageZoom(0); }
+        }, dp(66)));
+        addButton(bar, "+", "放大页面", interactive, new Runnable() {
+            @Override public void run() { changePageZoom(25); }
+        }, dp(44));
         addButton(bar, "回正", "回正", interactive, new Runnable() {
             @Override
             public void run() {
@@ -678,6 +696,36 @@ public final class BrowserActivity extends Activity {
         else closeFind();
     }
 
+    private int pageZoom() {
+        if (tab.active == tab.web) return tab.bundledZoom;
+        if (tab.externalBaseScale <= 0 || tab.externalScale <= 0) return 100;
+        return Math.round(100 * tab.externalScale / tab.externalBaseScale);
+    }
+
+    private void updateZoomLabels() {
+        for (Button label : zoomLabels) label.setText(pageZoom() + "%");
+    }
+
+    private void changePageZoom(int change) {
+        int percent = change == 0 ? 100 : Math.max(50, Math.min(250, pageZoom() + change));
+        if (tab.active == tab.web) {
+            if (!isPage(tab.web.getUrl())) return;
+            tab.bundledZoom = percent;
+            applyBundledZoom(tab);
+            updateZoomLabels();
+            return;
+        }
+        float current = tab.externalScale > 0 ? tab.externalScale : tab.external.getScale();
+        if (current <= 0) return;
+        if (tab.externalBaseScale <= 0) tab.externalBaseScale = current;
+        tab.external.zoomBy(tab.externalBaseScale * percent / (100 * current));
+    }
+
+    private void applyBundledZoom(BrowserTab owner) {
+        // Scale the page content per eye. The immersive canvas and the stereo split stay fixed.
+        owner.web.evaluateJavascript("(function(){const page=document.querySelector('main');"
+                + "if(page)page.style.zoom='" + owner.bundledZoom + "%';})()", null);
+    }
     private void loadRecentVisits() {
         try {
             JSONArray saved = new JSONArray(getPreferences(MODE_PRIVATE).getString(RECENT_VISITS_KEY, "[]"));
@@ -797,6 +845,7 @@ public final class BrowserActivity extends Activity {
             }
         }
         updateBookmarkButtons();
+        updateZoomLabels();
     }
 
     private static boolean isHttps(String url) {
@@ -903,7 +952,15 @@ public final class BrowserActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap icon) {
+                owner.externalBaseScale = 0;
+                owner.externalScale = 0;
                 if (owner == tab && view == owner.active) pageStarted();
+            }
+
+            @Override
+            public void onScaleChanged(WebView view, float oldScale, float newScale) {
+                owner.externalScale = newScale;
+                if (owner == tab && view == owner.active) updateZoomLabels();
             }
 
             @Override

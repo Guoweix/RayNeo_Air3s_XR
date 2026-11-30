@@ -482,6 +482,10 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkBrowserFeature() throws Exception {
+        if ("zoom".equals(browserFeature)) {
+            checkZoom();
+            return;
+        }
         if ("find".equals(browserFeature)) {
             checkFind();
             return;
@@ -580,6 +584,52 @@ public final class WorkspaceChecks extends Instrumentation {
         await("find controls dismissed", () -> findNode(glasses, "搜索此页面") == null);
         require(findNode(glasses, "Browser navigation test") != null, "Find left the original page");
         passed("find three page matches, jump forward/backward, and dismiss the highlights");
+    }
+
+    private void checkZoom() throws Exception {
+        launchBrowserFromGrid();
+        openAddressForInputCheck(BUNDLED_HOME);
+        String title = "XR Desk WebXR test";
+        await("bundled page heading", () -> pageHeadingHeight(title) > 0);
+        int baseline = pageHeadingHeight(title);
+        click(glasses, "放大页面");
+        awaitZoom(125);
+        await("heading enlarged on the displayed page", () -> pageHeadingHeight(title) > baseline);
+        captureBrowserFeature("zoom");
+        click(glasses, "缩小页面");
+        awaitZoom(100);
+        click(glasses, "缩小页面");
+        awaitZoom(75);
+        await("heading reduced on the displayed page", () -> {
+            int height = pageHeadingHeight(title);
+            return height > 0 && height < baseline;
+        });
+        click(glasses, "重置缩放");
+        awaitZoom(100);
+        await("heading restored to original size", () -> pageHeadingHeight(title) == baseline);
+        click(glasses, "首页");
+        awaitGooglePage();
+        click(glasses, "放大页面");
+        awaitZoom(125);
+        click(glasses, "重置缩放");
+        awaitZoom(100);
+        passed("page zoom in, out, and reset on bundled and external pages");
+    }
+
+    private int pageHeadingHeight(String title) {
+        // The tab title also contains this text. Read the page heading below the browser chrome.
+        AccessibilityNodeInfo heading = findNode(glasses, title, 105);
+        if (heading == null) return 0;
+        Rect bounds = new Rect();
+        heading.getBoundsInScreen(bounds);
+        return bounds.height();
+    }
+
+    private void awaitZoom(int expected) throws Exception {
+        await("page zoom " + expected + "%", () -> {
+            AccessibilityNodeInfo zoom = findNode(glasses, "重置缩放");
+            return zoom != null && (expected + "%").contentEquals(zoom.getText());
+        });
     }
 
     private void captureBrowserFeature(String name) throws Exception {

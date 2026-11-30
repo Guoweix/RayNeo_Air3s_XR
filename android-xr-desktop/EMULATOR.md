@@ -136,6 +136,8 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 
 点「查找」，再点搜索框并用手机「输入」键入关键词。网页高亮匹配项，用箭头跳转。用 `XRDESK_BROWSER_FEATURE=find bash tests/emulator.sh` 验证，截图为 `build/emulator-tests/browser-find.png`。
 
+工具栏的「−」和「+」缩放页面，点中间的百分比重置。用 `XRDESK_BROWSER_FEATURE=zoom bash tests/emulator.sh` 验证，截图为 `build/emulator-tests/browser-zoom.png`。
+
 ```bash
 XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
 XRDESK_BROWSER_ONLY=true XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh
