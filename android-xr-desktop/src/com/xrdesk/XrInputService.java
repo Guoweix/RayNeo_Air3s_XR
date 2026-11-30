@@ -50,6 +50,7 @@ public class XrInputService extends AccessibilityService {
     private WindowManager.LayoutParams rightCursorParams;
     private WindowManager.LayoutParams cursorParams;
     private int cursorDisplayId = -1;
+    private Integer previousKeyboardMode;
 
     public static XrInputService get() {
         return instance;
@@ -60,22 +61,40 @@ public class XrInputService extends AccessibilityService {
         super.onServiceConnected();
         instance = this;
         Log.i(TAG, "accessibility service connected");
+        MainActivity controls = WorkspaceSession.get(this).controls;
+        if (controls != null) controls.inputServiceChanged();
     }
 
     @Override
     public boolean onUnbind(Intent intent) {
+        deferSoftKeyboard(false);
         pairingPanel.close();
         WorkspaceSession.get(this).clearMotionAndPreviews();
         cancelPendingBack();
         activeTouch = null;
         hideCursor();
         instance = null;
+        MainActivity controls = WorkspaceSession.get(this).controls;
+        if (controls != null) controls.inputServiceChanged();
         return super.onUnbind(intent);
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         pairingPanel.refresh();
+        MainActivity controls = WorkspaceSession.get(this).controls;
+        if (controls != null) controls.glassesFocusChanged();
+    }
+
+    void deferSoftKeyboard(boolean defer) {
+        SoftKeyboardController keyboard = getSoftKeyboardController();
+        if (defer && previousKeyboardMode == null) {
+            int previous = keyboard.getShowMode();
+            if (keyboard.setShowMode(SHOW_MODE_HIDDEN)) previousKeyboardMode = previous;
+        } else if (!defer && previousKeyboardMode != null) {
+            if (keyboard.getShowMode() == SHOW_MODE_HIDDEN) keyboard.setShowMode(previousKeyboardMode);
+            previousKeyboardMode = null;
+        }
     }
 
     void showWirelessPairingPanel() {
@@ -91,6 +110,32 @@ public class XrInputService extends AccessibilityService {
         if (windows == null) return null;
         for (AccessibilityWindowInfo window : windows) {
             if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) return window;
+        }
+        return null;
+    }
+
+    AccessibilityNodeInfo focusedEditable(int displayId) {
+        List<AccessibilityWindowInfo> windows = getWindowsOnAllDisplays().get(displayId);
+        if (windows == null) return null;
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isFocused()) continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            AccessibilityNodeInfo editor = root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (editor != null && editor.isEditable() && editor.isEnabled() && editor.isVisibleToUser()) {
+                return editor;
+            }
+            editor = findFocusedEditor(root);
+            if (editor != null) return editor;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findFocusedEditor(AccessibilityNodeInfo node) {
+        if (node == null || !node.isVisibleToUser()) return null;
+        if (node.isFocused() && node.isEditable() && node.isEnabled()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo editor = findFocusedEditor(node.getChild(i));
+            if (editor != null) return editor;
         }
         return null;
     }
@@ -145,9 +190,19 @@ public class XrInputService extends AccessibilityService {
     // ---- gesture injection ---------------------------------------------------
 
     public boolean tap(int displayId, float x, float y) {
+        return tap(displayId, x, y, null);
+    }
+
+    boolean tap(int displayId, float x, float y, Runnable completed) {
         Path p = new Path();
         p.moveTo(x, y);
-        return dispatch(displayId, new GestureDescription.StrokeDescription(p, 0, 60));
+        return dispatch(displayId, new GestureDescription.StrokeDescription(p, 0, 60),
+                completed == null ? null : new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gesture) {
+                        ui.postDelayed(completed, 100);
+                    }
+                });
     }
 
     boolean tapForegroundConfirmation(int displayId, String expectedPackage, float x, float y) {

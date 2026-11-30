@@ -1,7 +1,23 @@
 package com.xrdesk;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.PixelCopy;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.util.Log;
 import android.view.WindowInsets;
 import android.webkit.ConsoleMessage;
@@ -9,14 +25,18 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.WebBackForwardList;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+
+import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 
 public final class BrowserActivity extends Activity {
@@ -24,8 +44,32 @@ public final class BrowserActivity extends Activity {
     static final String EXTRA_STEREO = "stereo";
     private static final String TAG = "XRDeskWebXR";
     private static final String ORIGIN = "https://xrdesk.local";
+    private static final String VIDEO = "https://cdn.aframe.io/360-video-boilerplate/video/city.mp4";
     private static final String HOME = ORIGIN + "/index.html";
+    private final Handler ui = new Handler();
+    private final ArrayList<String> history = new ArrayList<>();
+    private final ArrayList<LinearLayout> toolbars = new ArrayList<>();
+    private int historyIndex = -1;
+    private boolean restoringHistory;
+    private boolean resumed;
+    private boolean stereo;
+    private EditText addressField;
+    private EditText rightAddress;
     private WebView web;
+    private WebView external;
+    private View externalContainer;
+    private WebView active;
+    private FrameLayout contents;
+    private ImageView mirror;
+    private Bitmap visibleCopy;
+    private Bitmap nextCopy;
+    private boolean copying;
+    private final Runnable copyRightEye = new Runnable() {
+        @Override
+        public void run() {
+            updateRightEye();
+        }
+    };
     private MainActivity controls;
     private UsbImuPoseSource imu;
 
@@ -37,9 +81,17 @@ public final class BrowserActivity extends Activity {
             finishAndRemoveTask();
             return;
         }
-        web = new WebView(this);
-        setContentView(web);
-        web.setOnApplyWindowInsetsListener(new android.view.View.OnApplyWindowInsetsListener() {
+        stereo = getIntent().getBooleanExtra(EXTRA_STEREO, false);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xff122034);
+        LinearLayout toolbar = new LinearLayout(this);
+        for (int eye = 0; eye < (stereo ? 2 : 1); eye++) addToolbar(toolbar, eye == 0);
+        root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(48)));
+        contents = new FrameLayout(this);
+        root.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(root);
+        root.setOnApplyWindowInsetsListener(new android.view.View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(android.view.View view, WindowInsets insets) {
                 android.view.WindowInsetsController controller = view.getWindowInsetsController();
@@ -50,11 +102,25 @@ public final class BrowserActivity extends Activity {
             }
         });
         imu = new UsbImuPoseSource(this);
+        web = new WebView(this);
+        contents.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        active = web;
         web.addJavascriptInterface(HeadPoseBridge.INSTANCE, "xrDeskPose");
         web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap icon) {
+                if (view == active) controls.browserInputInvalidated(BrowserActivity.this);
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
+                recordVisit(view, url, reload);
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !request.isForMainFrame() || !isPage(request.getUrl().toString());
@@ -65,15 +131,17 @@ public final class BrowserActivity extends Activity {
                 String url = request.getUrl().toString();
                 if ("GET".equals(request.getMethod())) {
                     try {
+                        if (VIDEO.equals(url) && !request.isForMainFrame()) return null;
                         if (isPage(url) && request.isForMainFrame()) {
                             return new WebResourceResponse("text/html", "UTF-8", 200, "OK",
                                     Collections.singletonMap("Content-Security-Policy",
                                             "default-src 'none'; script-src 'self'; style-src 'self'; "
-                                            + "base-uri 'none'; frame-ancestors 'none'"),
-                                    openPage());
+                                            + "connect-src https://cdn.aframe.io; media-src blob:; base-uri 'none'; frame-ancestors 'none'"),
+                                    openPage(url));
                         }
                         if (url.equals(ORIGIN + "/runtime.js") || url.equals(ORIGIN + "/test.js")
-                                || url.equals(ORIGIN + "/stereo-page.js")) {
+                                || url.equals(ORIGIN + "/stereo-page.js")
+                                || url.equals(ORIGIN + "/benchmark.js")) {
                             return new WebResourceResponse("text/javascript", "UTF-8",
                                     getAssets().open("webxr" + url.substring(ORIGIN.length())));
                         }
@@ -96,11 +164,365 @@ public final class BrowserActivity extends Activity {
                 return true;
             }
         });
+        updateToolbar();
+        web.requestFocus();
         web.loadUrl(HOME);
     }
 
-    private InputStream openPage() throws IOException {
-        try (InputStream page = getAssets().open("webxr/index.html")) {
+    private void addToolbar(LinearLayout container, boolean interactive) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(0xff1c3049);
+        container.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
+        addButton(bar, "‹", "后退", interactive, new Runnable() { public void run() { navigateHistory(-1); } }, dp(44));
+        addButton(bar, "›", "前进", interactive, new Runnable() { public void run() { navigateHistory(1); } }, dp(44));
+        addAddress(bar, interactive);
+        addButton(bar, "回正", "回正", interactive, new Runnable() {
+            @Override
+            public void run() {
+                HeadPoseBridge.INSTANCE.recenter();
+            }
+        }, dp(64));
+        if (!interactive) bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        toolbars.add(bar);
+    }
+
+    private void addAddress(LinearLayout bar, boolean interactive) {
+        EditText field = new EditText(this);
+        field.setContentDescription("输入网址");
+        field.setSingleLine(true);
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        field.setTextSize(14);
+        field.setTextColor(0xfff1f7ff);
+        field.setBackgroundColor(0xff2c435e);
+        field.setPadding(dp(8), 0, dp(8), 0);
+        field.setFocusable(interactive);
+        field.setClickable(interactive);
+        field.setCursorVisible(interactive);
+        bar.addView(field, new LinearLayout.LayoutParams(0, -1, 1));
+        if (!interactive) {
+            rightAddress = field;
+            return;
+        }
+
+        addressField = field;
+        field.setOnEditorActionListener(new android.widget.TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(android.widget.TextView view, int action, android.view.KeyEvent event) {
+                return submitAddress(action, event);
+            }
+        });
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                if (rightAddress != null) rightAddress.setText(value);
+            }
+            @Override public void afterTextChanged(Editable value) {}
+        });
+    }
+
+    private boolean submitAddress(int action, android.view.KeyEvent event) {
+        boolean enter = event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER;
+        if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO && !enter) return false;
+        if (!enter || event.getAction() == android.view.KeyEvent.ACTION_UP) {
+            if (openAddress(addressField.getText().toString())) {
+                addressField.clearFocus();
+                active.requestFocus();
+                updateToolbar();
+            } else addressField.setError("请输入有效的 HTTPS 网址");
+        }
+        return true;
+    }
+
+    boolean addressAt(float x, float y) {
+        Rect bounds = new Rect();
+        return addressField != null && addressField.getGlobalVisibleRect(bounds)
+                && bounds.contains((int) x, (int) y);
+    }
+
+    boolean addressHasFocus() {
+        return addressField != null && addressField.isFocused();
+    }
+
+    void showOriginalKeyboard() {
+        View editor = getCurrentFocus();
+        if (editor == null) return;
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void addButton(LinearLayout bar, String text, String label, boolean interactive,
+                           Runnable action, int width) {
+        Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        button.setText(text);
+        button.setTextColor(0xfff1f7ff);
+        button.setBackgroundColor(width == 0 ? 0xff2c435e : android.graphics.Color.TRANSPARENT);
+        if (width == 0) button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setContentDescription(label);
+        button.setSingleLine();
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(6), 0, dp(6), 0);
+        button.setAllCaps(false);
+        if (interactive) {
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    action.run();
+                }
+            });
+        } else {
+            button.setClickable(false);
+            button.setFocusable(false);
+        }
+        bar.addView(button, new LinearLayout.LayoutParams(width, -1, width == 0 ? 1 : 0));
+    }
+
+    private int dp(int pixels) {
+        return Math.round(pixels * getResources().getDisplayMetrics().density);
+    }
+
+    String currentAddress() {
+        return historyIndex >= 0 ? history.get(historyIndex) : HOME;
+    }
+
+    private void updateToolbar() {
+        for (LinearLayout bar : toolbars) {
+            bar.getChildAt(0).setEnabled(historyIndex > 0);
+            bar.getChildAt(1).setEnabled(historyIndex + 1 < history.size());
+            bar.getChildAt(0).setAlpha(historyIndex > 0 ? 1f : 0.45f);
+            bar.getChildAt(1).setAlpha(historyIndex + 1 < history.size() ? 1f : 0.45f);
+            EditText address = (EditText) bar.getChildAt(2);
+            if (!addressHasFocus() && !TextUtils.equals(address.getText(), currentAddress())) {
+                address.setText(currentAddress());
+            }
+        }
+    }
+
+    private static boolean isHttps(String url) {
+        Uri uri = Uri.parse(url);
+        String host = uri.getHost();
+        return "https".equalsIgnoreCase(uri.getScheme()) && host != null && !host.isEmpty()
+                && uri.getUserInfo() == null;
+    }
+
+    boolean openAddress(String text) {
+        String url = text.trim();
+        if (url.isEmpty()) return false;
+        if (!url.contains("://")) url = "https://" + url;
+        if (ORIGIN.equals(url) || (ORIGIN + "/").equals(url)) url = HOME;
+        if (!isHttps(url) || isDestroyed() || isFinishing()) return false;
+        restoringHistory = false;
+        openPageInBrowser(url, false);
+        return true;
+    }
+
+    private void recordVisit(WebView view, String url, boolean reload) {
+        if (view != active || url == null || !isHttps(url)) return;
+        if (!url.equals(currentAddress())) controls.browserInputInvalidated(this);
+        if (restoringHistory && historyIndex >= 0) {
+            history.set(historyIndex, url);
+            restoringHistory = false;
+        } else if (historyIndex < 0 || !url.equals(currentAddress())) {
+            if (reload && historyIndex >= 0) history.set(historyIndex, url);
+            else {
+                history.subList(historyIndex + 1, history.size()).clear();
+                history.add(url);
+                historyIndex++;
+            }
+        }
+        updateToolbar();
+    }
+
+    private void navigateHistory(int direction) {
+        int next = historyIndex + direction;
+        if (next < 0 || next >= history.size()) return;
+        historyIndex = next;
+        restoringHistory = true;
+        openPageInBrowser(currentAddress(), true);
+        updateToolbar();
+    }
+
+    private void openPageInBrowser(String url, boolean fromHistory) {
+        controls.browserInputInvalidated(this);
+        WebView destination = isPage(url) ? web : externalView();
+        WebView previous = active;
+        if (previous == web) web.evaluateJavascript("window.xrDeskEndSession?.()", null);
+        if (previous != destination) {
+            previous.onPause();
+            (previous == web ? web : externalContainer).setVisibility(View.GONE);
+            active = destination;
+            (active == web ? web : externalContainer).setVisibility(View.VISIBLE);
+            if (resumed) active.onResume();
+            if (mirror != null) {
+                mirror.setImageDrawable(null);
+                ui.removeCallbacks(copyRightEye);
+                ui.post(copyRightEye);
+            }
+        }
+
+        if (fromHistory) {
+            if (url.equals(destination.getUrl())) {
+                restoringHistory = false;
+                return;
+            }
+            WebBackForwardList nativeHistory = destination.copyBackForwardList();
+            int current = nativeHistory.getCurrentIndex();
+            for (int offset : new int[]{-1, 1}) {
+                int index = current + offset;
+                if (index >= 0 && index < nativeHistory.getSize()
+                        && url.equals(nativeHistory.getItemAtIndex(index).getUrl())) {
+                    destination.goBackOrForward(offset);
+                    return;
+                }
+            }
+        }
+        destination.loadUrl(url);
+    }
+
+    private WebView externalView() {
+        if (external != null) return external;
+        // The public web runs in a WebView that has no XR Desk JavaScript interfaces.
+        external = new WebView(this);
+        external.getSettings().setJavaScriptEnabled(true);
+        external.getSettings().setDomStorageEnabled(true);
+        external.getSettings().setAllowFileAccess(false);
+        external.getSettings().setAllowContentAccess(false);
+        external.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return !isHttps(request.getUrl().toString());
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap icon) {
+                if (view == active) controls.browserInputInvalidated(BrowserActivity.this);
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
+                recordVisit(view, url, reload);
+            }
+        });
+        if (stereo) {
+            LinearLayout eyes = new LinearLayout(this);
+            eyes.addView(external, new LinearLayout.LayoutParams(0, -1, 1));
+            mirror = new ImageView(this);
+            mirror.setScaleType(ImageView.ScaleType.FIT_XY);
+            mirror.setBackgroundColor(0xff122034);
+            mirror.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            eyes.addView(mirror, new LinearLayout.LayoutParams(0, -1, 1));
+            externalContainer = eyes;
+        } else {
+            externalContainer = external;
+        }
+        contents.addView(externalContainer, new FrameLayout.LayoutParams(-1, -1));
+        return external;
+    }
+
+    void findWebTextField(float x, float y, java.util.function.Consumer<WebTextField> result) {
+        WebView view = active;
+        Rect bounds = new Rect();
+        if (view == null || !resumed || !view.getGlobalVisibleRect(bounds)
+                || !bounds.contains((int) x, (int) y)) {
+            result.accept(null);
+            return;
+        }
+
+        double horizontal = (x - bounds.left) / bounds.width();
+        double vertical = (y - bounds.top) / bounds.height();
+        String url = view.getUrl();
+        String token = java.util.UUID.randomUUID().toString();
+        String script = "(function() {"
+                + "const field = document.activeElement;"
+                + "if (!field || field.disabled || field.readOnly || "
+                + "!(field.isContentEditable || field instanceof HTMLTextAreaElement "
+                + "|| (field instanceof HTMLInputElement "
+                + "&& /^(text|search|email|url|tel|password|number)$/.test(field.type)))) return false;"
+                + "const viewport = window.visualViewport;"
+                + "const x = viewport.offsetLeft + viewport.width * " + horizontal + ";"
+                + "const y = viewport.offsetTop + viewport.height * " + vertical + ";"
+                + "const box = field.getBoundingClientRect();"
+                + "if (x < box.left || x > box.right || y < box.top || y > box.bottom) return false;"
+                + "window.__xrDeskTextField = {field, token:" + JSONObject.quote(token) + "};"
+                + "return true;})()";
+        view.evaluateJavascript(script, new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String found) {
+                if (view != active || !TextUtils.equals(url, view.getUrl())) return;
+                result.accept("true".equals(found) ? new WebTextField(view, url, token) : null);
+            }
+        });
+    }
+
+    final class WebTextField {
+        private final WebView view;
+        private final String url;
+        private final String token;
+
+        WebTextField(WebView view, String url, String token) {
+            this.view = view;
+            this.url = url;
+            this.token = token;
+        }
+
+        private boolean isCurrentPage() {
+            return active == view && resumed && TextUtils.equals(url, view.getUrl()) && !isFinishing();
+        }
+
+        void checkFocus(ValueCallback<String> result) {
+            if (!isCurrentPage()) {
+                result.onReceiveValue("false");
+                return;
+            }
+            view.evaluateJavascript("(function() {const target = window.__xrDeskTextField;"
+                    + "return !!target && target.token === " + JSONObject.quote(token)
+                    + " && target.field === document.activeElement && target.field.isConnected;})()", result);
+        }
+    }
+
+    private void updateRightEye() {
+        if (!resumed || mirror == null || active != external || isFinishing()) return;
+        int width = external.getWidth();
+        int height = external.getHeight();
+        if (copying || width == 0 || height == 0) {
+            ui.postDelayed(copyRightEye, 50);
+            return;
+        }
+        if (nextCopy == null || nextCopy.getWidth() != width || nextCopy.getHeight() != height) {
+            nextCopy = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        }
+        Bitmap target = nextCopy;
+        int[] position = new int[2];
+        external.getLocationInWindow(position);
+        Rect rect = new Rect(position[0], position[1], position[0] + width, position[1] + height);
+        copying = true;
+        try {
+            PixelCopy.request(getWindow(), rect, target, new PixelCopy.OnPixelCopyFinishedListener() {
+                @Override
+                public void onPixelCopyFinished(int result) {
+                    copying = false;
+                    if (result == PixelCopy.SUCCESS && active == external && resumed && !isFinishing()) {
+                        nextCopy = visibleCopy;
+                        visibleCopy = target;
+                        mirror.setImageBitmap(target);
+                    }
+                    ui.removeCallbacks(copyRightEye);
+                    if (resumed) ui.postDelayed(copyRightEye, 50);
+                }
+            }, ui);
+        } catch (IllegalArgumentException ignored) {
+            copying = false;
+            ui.postDelayed(copyRightEye, 50);
+        }
+    }
+
+    private InputStream openPage(String url) throws IOException {
+        try (InputStream page = getAssets().open(url.equals(ORIGIN + "/benchmark.html")
+                ? "webxr/benchmark.html" : "webxr/index.html")) {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             int size;
@@ -121,19 +543,29 @@ public final class BrowserActivity extends Activity {
     }
 
     private static boolean isPage(String url) {
-        return HOME.equals(url) || (ORIGIN + "/details.html").equals(url);
+        return HOME.equals(url) || (ORIGIN + "/details.html").equals(url)
+                || (ORIGIN + "/benchmark.html").equals(url);
     }
 
     @Override
     public void onBackPressed() {
+        if (active == external) {
+            backOrDesk();
+            return;
+        }
+        if (web == null) return;
         web.evaluateJavascript("Boolean(window.xrDeskEndSession?.())", new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String handled) {
                 if (isFinishing() || isDestroyed() || "true".equals(handled)) return;
-                if (web.canGoBack()) web.goBack();
-                else controls.leaveVrBrowser();
+                backOrDesk();
             }
         });
+    }
+
+    private void backOrDesk() {
+        if (historyIndex > 0) navigateHistory(-1);
+        else controls.leaveVrBrowser();
     }
 
     @Override
@@ -155,9 +587,11 @@ public final class BrowserActivity extends Activity {
 
     @Override
     protected void onPause() {
-        if (web != null) {
-            web.evaluateJavascript("window.xrDeskEndSession?.()", null);
-            web.onPause();
+        resumed = false;
+        ui.removeCallbacks(copyRightEye);
+        if (active != null) {
+            if (active == web) web.evaluateJavascript("window.xrDeskEndSession?.()", null);
+            active.onPause();
         }
         super.onPause();
     }
@@ -170,14 +604,24 @@ public final class BrowserActivity extends Activity {
             finishAndRemoveTask();
             return;
         }
-        web.onResume();
+        resumed = true;
+        active.onResume();
+        ui.post(copyRightEye);
     }
 
     @Override
     protected void onDestroy() {
-        if (web != null) {
-            setContentView(new android.widget.FrameLayout(this));
-            web.destroy();
+        ui.removeCallbacks(copyRightEye);
+        if (contents != null) {
+            if (web != null) {
+                ((ViewGroup) web.getParent()).removeView(web);
+                web.destroy();
+            }
+            if (external != null) {
+                ((ViewGroup) external.getParent()).removeView(external);
+                external.destroy();
+            }
+            setContentView(new FrameLayout(this));
         }
         if (controls != null) controls.browserDestroyed(this);
         super.onDestroy();

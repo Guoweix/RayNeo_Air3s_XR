@@ -113,3 +113,27 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 在 Air 3s 正常显示模式下打开 XR Desk，在眼镜抽屉点击「VR 浏览器」。等眼镜恢复画面后，确认手机显示触控板，眼镜两眼显示同一网页。移动触控板光标、打开详情链接并滚动，确认两眼光标和页面位置一致。
 
 点 Enter VR 进入双目场景，点 Exit VR 回网页。这两步期间眼镜继续使用 SBS。用三指上滑或手机端「打开桌面」返回 Desk，确认眼镜恢复进入浏览器之前的模式。可通过 `adb shell dumpsys activity activities` 检查手机的 Display #0 和眼镜副屏上的前台 Activity，通过 `adb shell dumpsys display` 检查 Air 3s 的输出尺寸。
+
+## 在线 360° 视频基准
+
+真机连接 Air 3s 后，在「VR 浏览器」打开「360° Video Benchmark」，点「Play in VR」。页面先下载 A-Frame 公开示例里的 City 360，再开始测试，避免把 CDN 缓冲计入渲染帧率。素材为单目等距柱状全景，转头可环视。点 Exit VR 返回基准页面。
+
+用 `adb logcat -s XRDeskWebXR CCodec MediaCodec` 查看 WebGL 渲染器、实际打开的视频解码器、视频尺寸、解码帧及掉帧计数和 XR 帧率。日志每隔约八秒输出一组播放指标。
+
+## VR 浏览器网址和历史
+
+用触控板点眼镜上方的地址栏，再点手机上的「输入」。输入 HTTPS 网址或域名后点「完成」。工具栏两端提供前进、后退和回正。回正把当前头部朝向设为 VR 的正前方。
+
+外部 HTTPS 网页以双眼平面预览显示。内置 WebXR 场景和 360° 基准继续使用自己的双目渲染和头部姿态。模拟器可用 `XRDESK_IMU_CHECKS=true bash tests/emulator.sh` 检查前进、后退和回正。
+
+## 手机端文字输入
+
+在眼镜上点网页文本框、浏览器地址栏或 Android 应用中的文本框，定位光标并点亮手机端的「输入」。再点「输入」向系统请求键盘。文字通过目标应用的系统输入连接直接进入原编辑器，光标位置和选区由原编辑器管理。
+
+原生应用需要公开可编辑焦点，已选中的文字需要支持 Android 的选区操作。键盘显示时用触控板两指轻点可收起，原字段继续保留焦点。
+
+```bash
+XRDESK_INPUT_ONLY=true bash tests/emulator.sh
+```
+
+专项覆盖独立任务里的原生 EditText、地址栏、内置网页和 B 站网页版搜索。测试临时让副屏编辑器使用手机屏上的 LatinIME，完成后恢复模拟器的原显示策略。报告、键盘截图和窗口日志写在 `build/emulator-tests/`。B 站原生应用和中文选词留到真机复测。

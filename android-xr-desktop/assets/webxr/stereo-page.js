@@ -22,6 +22,11 @@
             element.dataset.mirrorId = element.id;
             element.removeAttribute('id');
         }
+        const fields = main.querySelectorAll('input, textarea, select');
+        copy.querySelectorAll('input, textarea, select').forEach((field, index) => {
+            field.value = fields[index].value;
+            if (field instanceof HTMLInputElement) field.checked = fields[index].checked;
+        });
         right.replaceChildren(copy);
         right.scrollTop = left.scrollTop;
         right.scrollLeft = left.scrollLeft;
@@ -33,6 +38,8 @@
     new MutationObserver(() => { rightExit.hidden = exit.hidden; }).observe(exit, {
         attributes: true, attributeFilter: ['hidden']
     });
+    main.addEventListener('input', syncPage);
+    main.addEventListener('change', syncPage);
     left.addEventListener('scroll', () => {
         right.scrollTop = left.scrollTop;
         right.scrollLeft = left.scrollLeft;

@@ -55,6 +55,7 @@ if [[ "$BROWSER_ONLY" != true ]]; then
     # Fill a 40-slot desktop page so the paging checks still exercise two pages.
     fixtures=(alpha bravo charlie escape)
     for i in {01..26}; do fixtures+=("overflow$i"); done
+    if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then fixtures=(alpha); fi
     for fixture in "${fixtures[@]}"; do
         label="XR ${fixture^}"
         if [[ "$fixture" == overflow* ]]; then label="ZZ Test ${fixture#overflow}"; fi
@@ -94,7 +95,11 @@ device shell settings delete global overlay_display_devices
 add_secondary() {
     device emu multidisplay add 1 1920 1080 160 0 | tr -d '\r' | grep -qx OK
 }
-if [[ "$BROWSER_ONLY" == true ]]; then
+if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then
+    device shell am force-stop com.xrdesk
+    device logcat -c
+    trap 'device logcat -d -s ImeTracker WindowManager XRDeskChecks XRDesk > "$OUT/input-logcat.txt" || true' EXIT
+elif [[ "$BROWSER_ONLY" == true ]]; then
     device shell am force-stop com.xrdesk
     device emu multidisplay del 1
     device shell rm -f /data/local/tmp/xrdesk-browser-captured
@@ -103,7 +108,8 @@ if [[ "$BROWSER_ONLY" == true ]]; then
     mkdir -p "$OUT/sbs"
 fi
 add_secondary
-device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
+device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPUT_ONLY:-false}" \
+    -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
     -e imuChecks "${XRDESK_IMU_CHECKS:-false}" \
     -e browserOnly "$BROWSER_ONLY" \
     -e backHelperOnly "${XRDESK_BACK_HELPER_ONLY:-false}" com.xrdesk.checks/com.xrdesk.WorkspaceChecks \
@@ -120,6 +126,12 @@ device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTU
                 test -s "$capture"
                 mv "$capture" "$OUT/webxr-sbs.png"
                 device shell 'echo ok > /data/local/tmp/xrdesk-browser-captured'
+                ;;
+            "XRDESK_IME_STATE "*)
+                scenario="${line#XRDESK_IME_STATE }"
+                device shell dumpsys input_method > "$OUT/input-$scenario-method.txt"
+                device shell dumpsys window displays > "$OUT/input-$scenario-windows.txt"
+                device exec-out screencap -p > "$OUT/input-$scenario-phone.png"
                 ;;
             XRDESK_REPLUG_REMOVE)
                 device emu multidisplay del 1 | tr -d '\r' | grep -qx OK

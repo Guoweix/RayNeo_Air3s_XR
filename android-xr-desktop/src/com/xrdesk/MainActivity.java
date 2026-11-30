@@ -24,6 +24,8 @@ import android.view.Display;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.Switch;
@@ -97,6 +99,14 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private Button connectionButton;
     private Button desktopButton;
+    private Button inputButton;
+    private boolean phoneResumed;
+    private boolean keyboardRequested;
+    private float editorX, editorY;
+    private AccessibilityNodeInfo selectedField;
+    private BrowserActivity selectedAddress;
+    private BrowserActivity.WebTextField selectedWebField;
+    private long inputSelection;
     private Switch wirelessBackSwitch;
     private boolean wirelessBackStarting;
     private View touchpad;
@@ -226,6 +236,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        phoneResumed = true;
         refreshControls();
         ui.removeCallbacks(updateBackSwitch);
         ui.post(updateBackSwitch);
@@ -236,6 +247,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        phoneResumed = false;
+        updateInputButton();
+        updateKeyboardMode();
         ui.removeCallbacks(updateBackSwitch);
         resetPad();
         super.onPause();
@@ -297,6 +311,15 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams settingsSize = new LinearLayout.LayoutParams(0, dp(48), 1);
         settingsSize.setMarginStart(dp(6));
         actions.addView(settings, settingsSize);
+        inputButton = action("输入", 0xff73d3c8, 0xff122527, new Runnable() {
+            @Override
+            public void run() {
+                showPhoneInput();
+            }
+        });
+        LinearLayout.LayoutParams inputSize = new LinearLayout.LayoutParams(0, dp(48), 1);
+        inputSize.setMarginStart(dp(6));
+        actions.addView(inputButton, inputSize);
         root.addView(actions);
 
         TextView gestures = label("单指移动、轻点，轻点后按住可拖动\n双指滚动或翻页，轻点返回\n三指上下开合桌面，左右切换工作区",
@@ -402,6 +425,8 @@ public class MainActivity extends Activity {
         connectionButton.setText(connected ? "断开连接" : deskRequested ? "取消连接" : "连接眼镜");
         desktopButton.setEnabled(connected);
         desktopButton.setAlpha(connected ? 1f : 0.5f);
+        updateInputButton();
+        updateKeyboardMode();
         if (switchingMode) statusView.setText("正在切换眼镜显示模式…");
         else if (!inputReady) statusView.setText("请先启用 XR Desk 无障碍服务");
         else if (connected) statusView.setText("眼镜已连接  ·  " + dispW + " × " + dispH);
@@ -973,11 +998,203 @@ public class MainActivity extends Activity {
         if (browserRequested && !activity.isChangingConfigurations()) closeVrBrowser();
     }
 
+    private void selectBrowserAddress(BrowserActivity request) {
+        if (browser != request || isFinishing()) return;
+        selectedField = null;
+        selectedWebField = null;
+        selectedAddress = request;
+        updateInputButton();
+    }
+
+    void browserInputInvalidated(BrowserActivity request) {
+        if (browser == request) clearInputSelection();
+    }
+
+    void inputServiceChanged() {
+        if (XrInputService.get() == null) clearInputSelection();
+        if (inputButton != null) refreshControls();
+    }
+
+    void glassesFocusChanged() {
+        if (selectedField == null) return;
+        AccessibilityNodeInfo focused = focusedEditable();
+        if ((focused != null && !selectedField.equals(focused))
+                || !selectedField.refresh() || !selectedField.isFocused()
+                || !selectedField.isVisibleToUser()) {
+            clearInputSelection();
+        }
+    }
+
+    private AccessibilityNodeInfo focusedEditable() {
+        XrInputService service = XrInputService.get();
+        return service == null || targetDisplayId <= 0 ? null : service.focusedEditable(targetDisplayId);
+    }
+
+    private void updateInputButton() {
+        if (inputButton == null) return;
+        boolean ready = targetDisplayId > 0
+                && (selectedAddress != null || selectedField != null || selectedWebField != null);
+        inputButton.setEnabled(ready);
+        inputButton.setAlpha(ready ? 1f : 0.38f);
+        // The touchpad must stay touchable without taking keyboard focus from the glasses.
+        int focusFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+        getWindow().setFlags(ready && phoneResumed ? focusFlags : 0, focusFlags);
+    }
+
+    private void updateKeyboardMode() {
+        XrInputService service = XrInputService.get();
+        if (service != null) service.deferSoftKeyboard(phoneResumed && targetDisplayId > 0 && !keyboardRequested);
+    }
+
+    private void clearInputSelection() {
+        inputSelection++;
+        selectedAddress = null;
+        selectedField = null;
+        selectedWebField = null;
+        keyboardRequested = false;
+        updateInputButton();
+        updateKeyboardMode();
+    }
+
+    private void selectFieldAt(int display, long selection, float x, float y) {
+        if (targetDisplayId != display || inputSelection != selection) return;
+        editorX = x;
+        editorY = y;
+        if (selectedAddress != null) return;
+        BrowserActivity current = browser;
+        if (current != null) {
+            if (current.addressAt(x, y)) {
+                selectBrowserAddress(current);
+                return;
+            }
+            current.findWebTextField(x, y, new java.util.function.Consumer<BrowserActivity.WebTextField>() {
+                @Override
+                public void accept(BrowserActivity.WebTextField field) {
+                    if (browser == current && inputSelection == selection && selectedAddress == null) {
+                        selectedWebField = field;
+                        if (field == null) selectNativeFieldAt(x, y);
+                        else updateInputButton();
+                    }
+                }
+            });
+        } else {
+            selectNativeFieldAt(x, y);
+        }
+    }
+
+    private void selectNativeFieldAt(float x, float y) {
+        AccessibilityNodeInfo node = focusedEditable();
+        if (node == null) {
+            Log.d(TAG, "No focused editable on display " + targetDisplayId);
+            return;
+        }
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        node.getBoundsInScreen(bounds);
+        if (bounds.contains((int) x, (int) y)) {
+            selectedField = node;
+            updateInputButton();
+        } else {
+            Log.d(TAG, "Tap outside focused editable on display " + targetDisplayId);
+        }
+    }
+
+    private void showPhoneInput() {
+        XrInputService service = XrInputService.get();
+        if (service == null || targetDisplayId <= 0) return;
+        BrowserActivity address = selectedAddress;
+        BrowserActivity.WebTextField webField = selectedWebField;
+        long selection = inputSelection;
+        if (address != null) {
+            if (browser == address && address.addressHasFocus()) openBrowserKeyboard(selection, address);
+            else clearInputSelection();
+            return;
+        }
+        if (webField != null) {
+            webField.checkFocus(new android.webkit.ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String saved) {
+                    if (inputSelection != selection) return;
+                    if ("true".equals(saved)) openBrowserKeyboard(selection, browser);
+                    else clearInputSelection();
+                }
+            });
+            return;
+        }
+
+        AccessibilityNodeInfo field = selectedField;
+        if (field == null || !field.refresh() || !field.isFocused() || !field.isVisibleToUser()) {
+            clearInputSelection();
+            return;
+        }
+        int start = field.getTextSelectionStart();
+        int end = field.getTextSelectionEnd();
+        boolean canRestore = field.getActionList().contains(
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_SELECTION);
+        if (start >= 0 && end >= 0 && start != end && !canRestore) {
+            status("此应用无法保留当前选区，请先定位光标再打开键盘");
+            statusView.setText("此应用无法保留当前选区");
+            return;
+        }
+        openKeyboardAtEditor(selection, new Runnable() {
+            @Override
+            public void run() {
+                AccessibilityNodeInfo focused = focusedEditable();
+                if (!field.equals(focused) || !canRestore || start < 0 || end < 0) return;
+                if (focused.getTextSelectionStart() == start && focused.getTextSelectionEnd() == end) return;
+                Bundle range = new Bundle();
+                range.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start);
+                range.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end);
+                if (!focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, range)) {
+                    Log.w(TAG, "Editor declined to restore the selection");
+                }
+            }
+        });
+    }
+
+    private void openBrowserKeyboard(long selection, BrowserActivity current) {
+        if (current == null || selection != inputSelection) return;
+        keyboardRequested = true;
+        updateKeyboardMode();
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (selection == inputSelection && browser == current) current.showOriginalKeyboard();
+            }
+        }, 80);
+    }
+
+    private void openKeyboardAtEditor(long selection, Runnable restoreSelection) {
+        XrInputService service = XrInputService.get();
+        if (service == null || selection != inputSelection || targetDisplayId <= 0) return;
+        keyboardRequested = true;
+        updateKeyboardMode();
+        Log.i(TAG, "Requesting system keyboard for the original editor on display " + targetDisplayId);
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (selection != inputSelection || targetDisplayId <= 0 || XrInputService.get() != service) return;
+                // A real tap lets the original app request the system IME for its own editor.
+                if (!service.tap(targetDisplayId, editorX, editorY, new Runnable() {
+                    @Override
+                    public void run() {
+                        if (selection != inputSelection) return;
+                        restoreSelection.run();
+                    }
+                })) {
+                    keyboardRequested = false;
+                    updateKeyboardMode();
+                    status("无法打开眼镜上的输入目标");
+                }
+            }
+        }, 80);
+    }
+
     void leaveVrBrowser() {
         if (browserRequested) closeVrBrowser();
     }
 
     private void closeVrBrowser() {
+        clearInputSelection();
         browserRequested = false;
         BrowserActivity closing = browser;
         browser = null;
@@ -1142,6 +1359,7 @@ public class MainActivity extends Activity {
             if (targetDisplayId >= 0 && svc.cursorDisplayId() == targetDisplayId) svc.hideCursor();
         }
         targetDisplayId = -1;
+        clearInputSelection();
         session.stop();
         refreshControls();
     }
@@ -1162,7 +1380,46 @@ public class MainActivity extends Activity {
             status("请先点“连接眼镜”");
             return;
         }
-        boolean ok = svc.tap(targetDisplayId, cursorX, cursorY);
+        if (keyboardRequested) {
+            int display = targetDisplayId;
+            float x = cursorX;
+            float y = cursorY;
+            long selection = inputSelection;
+            svc.tap(display, x, y, new Runnable() {
+                @Override
+                public void run() {
+                    if (inputSelection != selection) return;
+                    if ((selectedAddress != null && selectedAddress.addressHasFocus())
+                            || (selectedField != null && selectedField.equals(focusedEditable()))) return;
+                    if (selectedWebField != null) {
+                        selectedWebField.checkFocus(new android.webkit.ValueCallback<String>() {
+                            @Override
+                            public void onReceiveValue(String saved) {
+                                if (inputSelection == selection && !"true".equals(saved)) {
+                                    clearInputSelection();
+                                    selectFieldAt(display, inputSelection, x, y);
+                                }
+                            }
+                        });
+                    } else {
+                        clearInputSelection();
+                        selectFieldAt(display, inputSelection, x, y);
+                    }
+                }
+            });
+            return;
+        }
+        clearInputSelection();
+        int display = targetDisplayId;
+        long selection = inputSelection;
+        float x = cursorX;
+        float y = cursorY;
+        boolean ok = svc.tap(display, x, y, new Runnable() {
+            @Override
+            public void run() {
+                selectFieldAt(display, selection, x, y);
+            }
+        });
         status("tap display=" + targetDisplayId
                 + " (" + (int) cursorX + "," + (int) cursorY + ") -> " + ok);
     }
@@ -1180,6 +1437,7 @@ public class MainActivity extends Activity {
 
     private void bringDesktop() {
         if (switchingMode) return;
+        clearInputSelection();
         if (browserRequested) {
             closeVrBrowser();
             return;
@@ -1207,6 +1465,12 @@ public class MainActivity extends Activity {
 
     private void handleBack() {
         if (switchingMode) return;
+        if (keyboardRequested) {
+            keyboardRequested = false;
+            updateKeyboardMode();
+            return;
+        }
+        clearInputSelection();
         if (session.isTransitioning()) return;
         if (session.isDrawerVisible()) {
             session.dismissDrawer();

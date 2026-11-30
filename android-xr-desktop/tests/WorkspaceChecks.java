@@ -39,6 +39,8 @@ public final class WorkspaceChecks extends Instrumentation {
     private long downTime;
     private boolean browserOnly;
     private boolean imuChecks;
+    private boolean inputOnly;
+    private int originalImePolicy = -1;
     private float pointerX;
     private float pointerY;
 
@@ -48,6 +50,7 @@ public final class WorkspaceChecks extends Instrumentation {
         workspaceGesturesOnly = args != null && "true".equals(args.getString("workspaceGesturesOnly"));
         backHelperOnly = args != null && "true".equals(args.getString("backHelperOnly"));
         imuChecks = args != null && "true".equals(args.getString("imuChecks"));
+        inputOnly = args != null && "true".equals(args.getString("inputOnly"));
         browserOnly = imuChecks || args != null && "true".equals(args.getString("browserOnly"));
         start();
     }
@@ -76,8 +79,16 @@ public final class WorkspaceChecks extends Instrumentation {
             await("accessibility service", () -> XrInputService.get() != null);
             glasses = secondaryDisplay();
             require(glasses > 0, "No simulated secondary display found");
+            if (inputOnly) setTestImePolicy();
             shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
             await("drawer on secondary display", this::drawerVisible);
+            if (inputOnly) {
+                checkInputScenarios();
+                restoreImePolicy();
+                result.putString("stream", "\nXR Desk emulator checks passed.\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (browserOnly) {
                 checkBrowser();
                 result.putString("stream", "\nXR Desk emulator checks passed.\n");
@@ -102,6 +113,8 @@ public final class WorkspaceChecks extends Instrumentation {
 
             launchFromGrid("XR Alpha");
             int alpha = activeTask("alpha");
+            checkPhoneTextInput("Native test input");
+            tapBackOnPhone();
             int phoneAlpha = launchPhoneAlpha();
             require(alpha != phoneAlpha, "Main display reused the XR task");
             require(taskOnDisplay(alpha, glasses), "XR Alpha moved away from the glasses");
@@ -222,9 +235,43 @@ public final class WorkspaceChecks extends Instrumentation {
             result.putString("stream", "\nXR Desk emulator checks passed.\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable failure) {
+            restoreImePolicy();
             android.util.Log.e("XRDeskChecks", "Emulator check failed", failure);
             result.putString("stream", "\n" + android.util.Log.getStackTraceString(failure));
             finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private void restoreImePolicy() {
+        if (originalImePolicy >= 0 && secondaryDisplay() == glasses) {
+            try {
+                changeImePolicy(originalImePolicy);
+            } catch (Exception failure) {
+                android.util.Log.e("XRDeskChecks", "Cannot restore the emulator IME display policy", failure);
+            }
+        }
+    }
+
+    private void setTestImePolicy() throws Exception {
+        Class<?> constants = Class.forName("android.view.WindowManager");
+        changeImePolicy(constants.getField("DISPLAY_IME_POLICY_FALLBACK_DISPLAY").getInt(null));
+    }
+
+    private void changeImePolicy(int policy) throws Exception {
+        // The emulator normally draws LatinIME on the same display as its editor.
+        // Match the Air 3s phone-display IME policy for these instrumentation checks.
+        Class<?> api = Class.forName("android.view.IWindowManager");
+        Object manager = Class.forName("android.view.WindowManagerGlobal")
+                .getMethod("getWindowManagerService").invoke(null);
+        automation.adoptShellPermissionIdentity("android.permission.INTERNAL_SYSTEM_WINDOW");
+        try {
+            if (originalImePolicy < 0) {
+                originalImePolicy = (Integer) api.getMethod("getDisplayImePolicy", int.class)
+                        .invoke(manager, glasses);
+            }
+            api.getMethod("setDisplayImePolicy", int.class, int.class).invoke(manager, glasses, policy);
+        } finally {
+            automation.dropShellPermissionIdentity();
         }
     }
 
@@ -239,8 +286,25 @@ public final class WorkspaceChecks extends Instrumentation {
         String activities = displayDump(shell("dumpsys activity activities"), glasses);
         require(activities.contains("com.xrdesk/.BrowserActivity"), "Browser missing from secondary display");
 
-        click(glasses, "Open browser test page");
+        click(glasses, "输入网址");
+        await("address enables phone input", () -> {
+            AccessibilityNodeInfo button = findNode(0, "输入");
+            return button != null && button.isEnabled();
+        });
+        tapPhoneControl("输入");
+        awaitImeAllowed();
+        shell("input -d " + glasses + " keycombination 113 29");
+        shell("input -d " + glasses + " text https://xrdesk.local/details.html");
+        shell("input -d " + glasses + " keyevent KEYCODE_ENTER");
+        awaitNode(glasses, "https://xrdesk.local/details.html");
+        passed("browser address edited directly on the glasses");
+
         awaitNode(glasses, "Browser navigation test");
+        checkPhoneTextInput("Browser test input");
+        tapBackOnPhone();
+        await("keyboard deferred after closing it", () ->
+                onMain(() -> XrInputService.get().getSoftKeyboardController().getShowMode())
+                        == android.accessibilityservice.AccessibilityService.SHOW_MODE_HIDDEN);
         cursor(800, 875);
         swipe(2, 0, -300);
         click(glasses, "Confirm scroll and click");
@@ -248,7 +312,11 @@ public final class WorkspaceChecks extends Instrumentation {
                 shell("logcat -d -s XRDeskWebXR:I").contains("PASS page scrolled and button clicked"));
         tapBackOnPhone();
         awaitNode(glasses, "XR Desk WebXR test");
-        passed("browser grid launch, allowlisted navigation, touchpad click, scroll and Back");
+        click(glasses, "前进");
+        awaitNode(glasses, "https://xrdesk.local/details.html");
+        click(glasses, "后退");
+        awaitNode(glasses, "XR Desk WebXR test");
+        passed("browser grid launch, navigation, touchpad scroll, Back and Forward");
 
         if (imuChecks) {
             click(glasses, "Check head pose");
@@ -261,7 +329,7 @@ public final class WorkspaceChecks extends Instrumentation {
         if (imuChecks) {
             headCommand("head --ef yaw 0.5235988 --ef pitch 0.2617994 --ef roll 0.17453293");
             awaitPoseLog("PASS injected yaw/pitch/roll 30/15/10 deg -> view matrix 30.00/15.00/10.00 deg");
-            headCommand("recenter");
+            click(glasses, "回正");
             awaitPoseLog("PASS recenter -> view matrix");
             headCommand("head_clear");
             awaitPoseLog("PASS no IMU: fallback animated after clearing the injected pose");
@@ -275,6 +343,211 @@ public final class WorkspaceChecks extends Instrumentation {
         passed("immersive-vr, stereo framebuffer and Back to the Web page");
     }
 
+    private void checkInputScenarios() throws Exception {
+        launchFromGrid("XR Alpha");
+        checkPhoneTextInput("native", null, "ABCD");
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd desk");
+        await("drawer after the native editor", this::drawerVisible);
+        selectAppPage("VR 浏览器");
+        click(glasses, "VR 浏览器");
+        awaitNode(glasses, "XR Desk WebXR test");
+
+        checkPhoneTextInput("address", "输入网址", "https://xrdesk.local/index.html");
+        openAddressForInputCheck("https://xrdesk.local/details.html");
+        awaitNode(glasses, "Browser navigation test");
+        checkPhoneTextInput("local-page", null, "ABCD");
+
+        openAddressForInputCheck("https://www.bilibili.com/");
+        await("Bilibili homepage or mobile redirect", 30_000,
+                () -> findEditableOnGlasses() != null || findNode(glasses, "https://m.bilibili.com/") != null);
+        if (findEditableOnGlasses() == null) openAddressForInputCheck("https://m.bilibili.com/search");
+        await("Bilibili homepage search box", 45_000, () -> findEditableOnGlasses() != null);
+        checkPhoneTextInput("bilibili", null, null);
+    }
+
+    private void openAddressForInputCheck(String url) throws Exception {
+        click(glasses, "输入网址");
+        await("focused address bar", () -> {
+            AccessibilityNodeInfo address = findNode(glasses, "输入网址");
+            return address != null && address.isFocused();
+        });
+        shell("input -d " + glasses + " keycombination 113 29");
+        shell("input -d " + glasses + " text " + url);
+        shell("input -d " + glasses + " keyevent KEYCODE_ENTER");
+        if (url.equals("https://www.bilibili.com/")) {
+            await("Bilibili HTTPS address", () -> {
+                AccessibilityNodeInfo address = findNode(glasses, "输入网址");
+                if (address == null || address.isFocused() || address.getText() == null) return false;
+                android.net.Uri actual = android.net.Uri.parse(address.getText().toString());
+                return "https".equals(actual.getScheme()) && ("www.bilibili.com".equals(actual.getHost())
+                        || "m.bilibili.com".equals(actual.getHost()));
+            });
+        } else {
+            awaitNode(glasses, url);
+        }
+    }
+
+    private void checkPhoneTextInput(String field) throws Exception {
+        checkPhoneTextInput(field, null, "ABCD");
+    }
+
+    private void checkPhoneTextInput(String scenario, String label, String initial) throws Exception {
+        await("workspace transition complete", () -> onMain(() -> !session.isTransitioning()));
+        Supplier<AccessibilityNodeInfo> field = () -> label == null
+                ? findEditableOnGlasses() : findNode(glasses, label);
+        await("visible editable field: " + scenario, () -> field.get() != null);
+        automation.waitForIdle(350, 4000);
+        selectEditingField(field, scenario);
+        require(onMain(() -> XrInputService.get().getSoftKeyboardController().getShowMode())
+                == android.accessibilityservice.AccessibilityService.SHOW_MODE_HIDDEN,
+                "Selecting a field did not defer the keyboard");
+        if (initial == null) {
+            // Seed a deterministic existing query without submitting it to the site.
+            shell("input -d " + glasses + " keycombination 113 29");
+            shell("input -d " + glasses + " text ABCD");
+            awaitNode(glasses, "ABCD");
+            initial = "ABCD";
+        }
+        String left = initial.substring(0, 2);
+        String right = initial.substring(2);
+        shell("input -d " + glasses + " keyevent KEYCODE_MOVE_HOME KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT");
+        tapPhoneControl("输入");
+        awaitImeAllowed();
+        if (inputOnly) {
+            verifyOpenIme(scenario);
+            sendStatus(Activity.RESULT_OK, bundle("XRDESK_IME_STATE " + scenario + "\n"));
+        }
+        // Wait for the accessibility gesture and the original selection restoration.
+        SystemClock.sleep(450);
+        if (inputOnly) {
+            tapLatinKey(129, 805);
+            tapLatinKey(236, 673);
+        } else {
+            shell("input -d " + glasses + " text xy");
+        }
+        awaitNode(glasses, left + "xy" + right);
+        if (inputOnly) tapLatinKey(401, 805);
+        else shell("input -d " + glasses + " keyevent KEYCODE_DEL");
+        awaitNode(glasses, left + "x" + right);
+        shell("input -d " + glasses + " keycombination 59 21");
+        if (inputOnly) tapLatinKey(86, 805);
+        else shell("input -d " + glasses + " text z");
+        awaitNode(glasses, left + "z" + right);
+        if (inputOnly) {
+            verifyOpenIme(scenario);
+            // Touch the same editor through the phone pad while the IME stays open.
+            Rect pad = awaitNode(0, "XR 触控板");
+            pointerX = pad.centerX();
+            pointerY = pad.top + Math.min(120, pad.height() / 4f);
+            tapPhone();
+            SystemClock.sleep(900);
+            verifyOpenIme(scenario);
+            shell("input -d " + glasses
+                    + " keyevent KEYCODE_MOVE_HOME KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT KEYCODE_DPAD_RIGHT");
+            AccessibilityNodeInfo beforeClose = field.get();
+            require(beforeClose != null && beforeClose.isFocused(),
+                    "Original editor lost focus before dismissal: " + scenario);
+            int start = beforeClose.getTextSelectionStart();
+            int end = beforeClose.getTextSelectionEnd();
+            require(start >= 0 && end >= 0, "Original editor did not expose the caret: " + scenario);
+            tapBackOnPhone();
+            await("IME closed: " + scenario,
+                    () -> !shell("dumpsys input_method").contains("mInputShown=true"));
+            await("original editing focus after IME closed: " + scenario, () -> {
+                AccessibilityNodeInfo editor = field.get();
+                return editor != null && editor.isFocused();
+            });
+            AccessibilityNodeInfo afterClose = field.get();
+            require(afterClose.getTextSelectionStart() == start && afterClose.getTextSelectionEnd() == end,
+                    "IME dismissal moved the caret (" + start + "," + end + " to "
+                            + afterClose.getTextSelectionStart() + "," + afterClose.getTextSelectionEnd()
+                            + "): " + scenario);
+        }
+        passed("live input, caret insertion, Backspace and selection replacement: " + scenario);
+    }
+
+    private void selectEditingField(Supplier<AccessibilityNodeInfo> field, String scenario) throws Exception {
+        Rect bounds = new Rect();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            AccessibilityNodeInfo editor = field.get();
+            if (editor == null || !editor.refresh()) continue;
+            editor.getBoundsInScreen(bounds);
+            cursor(bounds.left + Math.min(28, bounds.width() / 2), bounds.centerY());
+            phoneOrigin(0, 0);
+            tapPhone();
+            long deadline = SystemClock.uptimeMillis() + 2000;
+            do {
+                AccessibilityNodeInfo button = findNode(0, "输入");
+                if (button != null && button.isEnabled()) return;
+                SystemClock.sleep(100);
+            } while (SystemClock.uptimeMillis() < deadline);
+        }
+        throw new AssertionError("Phone input was not enabled for " + scenario);
+    }
+
+    private void verifyOpenIme(String scenario) throws Exception {
+        Pattern phoneDisplay = Pattern.compile("Display: mDisplayId=0\\b(?s:.*?)(?=Display: mDisplayId=|\\z)");
+        Pattern servedClient = Pattern.compile("mCurClient=.*mSelfReportedDisplayId=" + glasses + "\\b");
+        await("visible system IME on display 0 for " + scenario, () -> {
+            String ime = shell("dumpsys input_method");
+            String window = shell("dumpsys window displays");
+            Matcher display = phoneDisplay.matcher(window);
+            return ime.contains("mInputShown=true") && ime.contains("mCurTokenDisplayId=0")
+                    && servedClient.matcher(ime).find() && display.find()
+                    && display.group().contains("mCurrentFocus=null")
+                    && display.group().contains("mImeShowing=true");
+        });
+        android.util.Log.i("XRDeskChecks", "Phone IME serving the glasses editor: " + scenario);
+    }
+
+    private void tapLatinKey(int portraitX, int portraitY) throws IOException {
+        Display display = getTargetContext().getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        android.graphics.Point size = new android.graphics.Point();
+        display.getRealSize(size);
+        // Coordinates in the standard XRDesk_API34 LatinIME portrait layout.
+        int x = Math.round(portraitX * size.x / 430f);
+        int y = Math.round(portraitY * size.y / 955f);
+        shell("input -d 0 tap " + x + " " + y);
+    }
+
+    private void awaitImeAllowed() throws Exception {
+        await("keyboard allowed after phone input button", () ->
+                onMain(() -> XrInputService.get().getSoftKeyboardController().getShowMode())
+                        != android.accessibilityservice.AccessibilityService.SHOW_MODE_HIDDEN);
+        require(findNode(0, "手机文本输入") == null, "Phone opened a duplicate text editor");
+        SystemClock.sleep(350);
+    }
+
+    private AccessibilityNodeInfo findEditableOnGlasses() {
+        List<AccessibilityWindowInfo> windows = automation.getWindowsOnAllDisplays().get(glasses);
+        if (windows == null) return null;
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            AccessibilityNodeInfo field = findEditable(window.getRoot());
+            if (field != null) return field;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node) {
+        if (node == null || !node.isVisibleToUser()) return null;
+        if (node.isEditable() && node.isEnabled()) {
+            Rect bounds = new Rect();
+            node.getBoundsInScreen(bounds);
+            if (bounds.top >= 52) return node;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo field = findEditable(node.getChild(i));
+            if (field != null) return field;
+        }
+        return null;
+    }
+
+    private void tapPhoneControl(String label) throws Exception {
+        Rect bounds = awaitNode(0, label);
+        shell("input -d 0 tap " + bounds.centerX() + " " + bounds.centerY());
+    }
+
     private void headCommand(String command) throws IOException {
         shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd " + command);
     }
@@ -285,6 +558,8 @@ public final class WorkspaceChecks extends Instrumentation {
 
     private void tapBackOnPhone() throws Exception {
         phoneOrigin(0, 0);
+        Rect pad = awaitNode(0, "XR 触控板");
+        pointerY = pad.top + Math.min(120, pad.height() / 4f);
         begin(2);
         send(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 0, 0);
         send(MotionEvent.ACTION_UP, 1, 0, 0);

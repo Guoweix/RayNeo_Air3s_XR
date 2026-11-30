@@ -231,6 +231,13 @@ document.querySelector('#check-scroll').addEventListener('click', () => {
 });
 if (location.pathname === '/details.html') {
     document.querySelector('h1').textContent = 'Browser navigation test';
+    const fieldLabel = document.createElement('label');
+    fieldLabel.textContent = 'Browser test input ';
+    const field = document.createElement('input');
+    field.setAttribute('aria-label', 'Browser test input');
+    field.value = 'ABCD';
+    fieldLabel.append(field);
+    document.querySelector('#scroll-test').before(fieldLabel);
     report('PASS allowlisted details page loaded');
 } else {
     report('PASS browser test home loaded');

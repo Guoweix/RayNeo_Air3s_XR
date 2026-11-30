@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -39,6 +40,13 @@ public final class FixtureActivity extends Activity {
                 }
             });
             body.addView(enter);
+            EditText field = new EditText(this);
+            field.setSingleLine(true);
+            field.setHint("Native test input");
+            field.setText("ABCD");
+            body.addView(field, new LinearLayout.LayoutParams(dp(340), dp(48)));
+            body.setFocusableInTouchMode(true);
+            body.requestFocus();
             return;
         }
 
