@@ -134,6 +134,8 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 
 用标签栏的「+」新建标签，点标题切换，点「×」关闭。最多同时打开三个标签，各自保留页面和前进／后退状态。用 `XRDESK_BROWSER_FEATURE=tabs bash tests/emulator.sh` 验证，截图为 `build/emulator-tests/browser-tabs.png`。
 
+点「查找」，再点搜索框并用手机「输入」键入关键词。网页高亮匹配项，用箭头跳转。用 `XRDESK_BROWSER_FEATURE=find bash tests/emulator.sh` 验证，截图为 `build/emulator-tests/browser-find.png`。
+
 ```bash
 XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
 XRDESK_BROWSER_ONLY=true XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh

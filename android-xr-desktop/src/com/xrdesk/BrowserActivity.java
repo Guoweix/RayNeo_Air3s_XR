@@ -102,6 +102,11 @@ public final class BrowserActivity extends Activity {
         }
     }
     private LinearLayout historyPanel;
+    private LinearLayout findRow;
+    private final ArrayList<EditText> findInputs = new ArrayList<>();
+    private final ArrayList<TextView> findResults = new ArrayList<>();
+    private final ArrayList<Button> findNavigation = new ArrayList<>();
+    private WebView findView;
     private final Runnable copyRightEye = new Runnable() {
         @Override
         public void run() {
@@ -142,6 +147,7 @@ public final class BrowserActivity extends Activity {
         loadBookmarks();
         renderBookmarks();
         loadRecentVisits();
+        addFindBar(root);
         contents = new FrameLayout(this);
         root.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -172,7 +178,7 @@ public final class BrowserActivity extends Activity {
         owner.web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap icon) {
-                if (owner == tab && view == owner.active) controls.browserInputInvalidated(BrowserActivity.this);
+                if (owner == tab && view == owner.active) pageStarted();
             }
 
             @Override
@@ -243,6 +249,7 @@ public final class BrowserActivity extends Activity {
 
     private void selectTab(BrowserTab selected) {
         if (selected == tab) return;
+        closeFind();
         closeHistoryPanel();
         controls.browserInputInvalidated(this);
         if (tab != null) {
@@ -338,6 +345,12 @@ public final class BrowserActivity extends Activity {
                 else closeHistoryPanel();
             }
         }, dp(64));
+        addButton(bar, "查找", "页内查找", interactive, new Runnable() {
+            @Override public void run() {
+                if (findView == null) openFind();
+                else closeFind();
+            }
+        }, dp(64));
         addButton(bar, "回正", "回正", interactive, new Runnable() {
             @Override
             public void run() {
@@ -400,14 +413,20 @@ public final class BrowserActivity extends Activity {
         return true;
     }
 
-    boolean addressAt(float x, float y) {
+    boolean toolbarEditorAt(float x, float y) {
         Rect bounds = new Rect();
-        return addressField != null && addressField.getGlobalVisibleRect(bounds)
-                && bounds.contains((int) x, (int) y);
+        int px = (int) x;
+        int py = (int) y;
+        return (addressField.getGlobalVisibleRect(bounds) && bounds.contains(px, py))
+                || (findView != null && findInputs.get(0).getGlobalVisibleRect(bounds) && bounds.contains(px, py));
     }
 
-    boolean addressHasFocus() {
+    private boolean addressHasFocus() {
         return addressField != null && addressField.isFocused();
+    }
+
+    boolean toolbarEditorHasFocus() {
+        return addressHasFocus() || (findView != null && findInputs.get(0).isFocused());
     }
 
     void showOriginalKeyboard() {
@@ -556,6 +575,109 @@ public final class BrowserActivity extends Activity {
         }
     }
 
+    private void addFindBar(LinearLayout root) {
+        findRow = new LinearLayout(this);
+        findRow.setVisibility(View.GONE);
+        root.addView(findRow, new LinearLayout.LayoutParams(-1, dp(48)));
+        for (int eye = 0; eye < toolbars.size(); eye++) {
+            boolean interactive = eye == 0;
+            LinearLayout bar = new LinearLayout(this);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            bar.setPadding(dp(8), dp(4), dp(8), dp(4));
+            bar.setBackgroundColor(0xff17283e);
+            if (!interactive) bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            findRow.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
+
+            EditText field = new EditText(this);
+            field.setContentDescription("搜索此页面");
+            field.setHint("搜索此页面");
+            field.setTextSize(14);
+            field.setTextColor(0xfff1f7ff);
+            field.setHintTextColor(0xffa7bad2);
+            field.setBackground(toolbarSurface(0xff243d57, 0xff49617b));
+            field.setPadding(dp(12), 0, dp(12), 0);
+            field.setSingleLine(true);
+            field.setFocusable(interactive);
+            field.setClickable(interactive);
+            field.setCursorVisible(interactive);
+            bar.addView(field, new LinearLayout.LayoutParams(0, -1, 1));
+            findInputs.add(field);
+            if (interactive) field.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+                @Override public void afterTextChanged(Editable value) {}
+                @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                    searchPage(value.toString());
+                }
+            });
+
+            TextView result = new TextView(this);
+            result.setGravity(Gravity.CENTER);
+            result.setTextColor(0xfff1f7ff);
+            bar.addView(result, new LinearLayout.LayoutParams(dp(84), -1));
+            findResults.add(result);
+            findNavigation.add(addButton(bar, "‹", "上一处匹配", interactive, new Runnable() {
+                @Override public void run() { findView.findNext(false); }
+            }, dp(44)));
+            findNavigation.add(addButton(bar, "›", "下一处匹配", interactive, new Runnable() {
+                @Override public void run() { findView.findNext(true); }
+            }, dp(44)));
+            addButton(bar, "关闭", "关闭页内查找", interactive, new Runnable() {
+                @Override public void run() { closeFind(); }
+            }, dp(64));
+        }
+    }
+
+    private void openFind() {
+        closeHistoryPanel();
+        controls.browserInputInvalidated(this);
+        WebView view = tab.active;
+        findView = view;
+        view.setFindListener(new WebView.FindListener() {
+            @Override
+            public void onFindResultReceived(int match, int count, boolean done) {
+                if (findView == view && done && findInputs.get(0).length() > 0) {
+                    showFindResult(count == 0 ? 0 : match + 1, count);
+                }
+            }
+        });
+        findInputs.get(0).setText("");
+        showFindResult(0, 0);
+        findRow.setVisibility(View.VISIBLE);
+    }
+
+    private void searchPage(String term) {
+        if (findInputs.size() > 1) findInputs.get(1).setText(term);
+        if (findView == null) return;
+        showFindResult(0, 0);
+        if (term.isEmpty()) findView.clearMatches();
+        else findView.findAllAsync(term);
+    }
+
+    private void showFindResult(int match, int count) {
+        for (TextView result : findResults) result.setText(match + " / " + count);
+        for (Button button : findNavigation) {
+            button.setEnabled(count > 0);
+            button.setAlpha(count > 0 ? 1f : 0.45f);
+        }
+    }
+
+    private void closeFind() {
+        WebView view = findView;
+        if (view == null) return;
+        findView = null;
+        view.setFindListener(null);
+        view.clearMatches();
+        boolean editorFocused = findInputs.get(0).isFocused();
+        findRow.setVisibility(View.GONE);
+        if (editorFocused) view.requestFocus();
+        controls.browserInputInvalidated(this);
+    }
+
+    private void pageStarted() {
+        if (findView == null) controls.browserInputInvalidated(this);
+        else closeFind();
+    }
+
     private void loadRecentVisits() {
         try {
             JSONArray saved = new JSONArray(getPreferences(MODE_PRIVATE).getString(RECENT_VISITS_KEY, "[]"));
@@ -583,6 +705,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void showHistoryPanel() {
+        closeFind();
         closeHistoryPanel();
         controls.browserInputInvalidated(this);
         historyPanel = new LinearLayout(this);
@@ -723,6 +846,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void openPageInBrowser(String url, boolean fromHistory) {
+        closeFind();
         closeHistoryPanel();
         controls.browserInputInvalidated(this);
         WebView destination = isPage(url) ? tab.web : externalView(tab);
@@ -779,7 +903,7 @@ public final class BrowserActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap icon) {
-                if (owner == tab && view == owner.active) controls.browserInputInvalidated(BrowserActivity.this);
+                if (owner == tab && view == owner.active) pageStarted();
             }
 
             @Override
@@ -949,6 +1073,10 @@ public final class BrowserActivity extends Activity {
             super.onBackPressed();
             return;
         }
+        if (findView != null) {
+            closeFind();
+            return;
+        }
         if (historyPanel != null) {
             closeHistoryPanel();
             return;
@@ -1016,6 +1144,7 @@ public final class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        closeFind();
         ui.removeCallbacks(copyRightEye);
         for (BrowserTab item : tabs) destroyTab(item);
         tabs.clear();

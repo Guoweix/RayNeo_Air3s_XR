@@ -482,6 +482,10 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkBrowserFeature() throws Exception {
+        if ("find".equals(browserFeature)) {
+            checkFind();
+            return;
+        }
         if ("tabs".equals(browserFeature)) {
             checkTabs();
             return;
@@ -557,6 +561,25 @@ public final class WorkspaceChecks extends Instrumentation {
             AccessibilityNodeInfo item = findNode(glasses, "切换标签 " + number);
             return item != null && item.isSelected();
         });
+    }
+
+    private void checkFind() throws Exception {
+        launchBrowserFromGrid();
+        openAddressForInputCheck("https://xrdesk.local/details.html");
+        awaitNode(glasses, "Browser navigation test");
+        click(glasses, "页内查找");
+        selectEditingField(() -> findNode(glasses, "搜索此页面"), "find in page");
+        shell("input -d " + glasses + " text test");
+        awaitNode(glasses, "1 / 3");
+        click(glasses, "下一处匹配");
+        awaitNode(glasses, "2 / 3");
+        captureBrowserFeature("find");
+        click(glasses, "上一处匹配");
+        awaitNode(glasses, "1 / 3");
+        click(glasses, "关闭页内查找");
+        await("find controls dismissed", () -> findNode(glasses, "搜索此页面") == null);
+        require(findNode(glasses, "Browser navigation test") != null, "Find left the original page");
+        passed("find three page matches, jump forward/backward, and dismiss the highlights");
     }
 
     private void captureBrowserFeature(String name) throws Exception {

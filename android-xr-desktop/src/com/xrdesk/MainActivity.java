@@ -104,7 +104,7 @@ public class MainActivity extends Activity {
     private boolean keyboardRequested;
     private float editorX, editorY;
     private AccessibilityNodeInfo selectedField;
-    private BrowserActivity selectedAddress;
+    private BrowserActivity selectedToolbar;
     private BrowserActivity.WebTextField selectedWebField;
     private long inputSelection;
     private Switch wirelessBackSwitch;
@@ -998,11 +998,11 @@ public class MainActivity extends Activity {
         if (browserRequested && !activity.isChangingConfigurations()) closeVrBrowser();
     }
 
-    private void selectBrowserAddress(BrowserActivity request) {
+    private void selectBrowserToolbar(BrowserActivity request) {
         if (browser != request || isFinishing()) return;
         selectedField = null;
         selectedWebField = null;
-        selectedAddress = request;
+        selectedToolbar = request;
         updateInputButton();
     }
 
@@ -1033,7 +1033,7 @@ public class MainActivity extends Activity {
     private void updateInputButton() {
         if (inputButton == null) return;
         boolean ready = targetDisplayId > 0
-                && (selectedAddress != null || selectedField != null || selectedWebField != null);
+                && (selectedToolbar != null || selectedField != null || selectedWebField != null);
         inputButton.setEnabled(ready);
         inputButton.setAlpha(ready ? 1f : 0.38f);
         // The touchpad must stay touchable without taking keyboard focus from the glasses.
@@ -1049,7 +1049,7 @@ public class MainActivity extends Activity {
 
     private void clearInputSelection() {
         inputSelection++;
-        selectedAddress = null;
+        selectedToolbar = null;
         selectedField = null;
         selectedWebField = null;
         keyboardRequested = false;
@@ -1061,17 +1061,17 @@ public class MainActivity extends Activity {
         if (targetDisplayId != display || inputSelection != selection) return;
         editorX = x;
         editorY = y;
-        if (selectedAddress != null) return;
+        if (selectedToolbar != null) return;
         BrowserActivity current = browser;
         if (current != null) {
-            if (current.addressAt(x, y)) {
-                selectBrowserAddress(current);
+            if (current.toolbarEditorAt(x, y)) {
+                selectBrowserToolbar(current);
                 return;
             }
             current.findWebTextField(x, y, new java.util.function.Consumer<BrowserActivity.WebTextField>() {
                 @Override
                 public void accept(BrowserActivity.WebTextField field) {
-                    if (browser == current && inputSelection == selection && selectedAddress == null) {
+                    if (browser == current && inputSelection == selection && selectedToolbar == null) {
                         selectedWebField = field;
                         if (field == null) selectNativeFieldAt(x, y);
                         else updateInputButton();
@@ -1102,11 +1102,11 @@ public class MainActivity extends Activity {
     private void showPhoneInput() {
         XrInputService service = XrInputService.get();
         if (service == null || targetDisplayId <= 0) return;
-        BrowserActivity address = selectedAddress;
+        BrowserActivity toolbar = selectedToolbar;
         BrowserActivity.WebTextField webField = selectedWebField;
         long selection = inputSelection;
-        if (address != null) {
-            if (browser == address && address.addressHasFocus()) openBrowserKeyboard(selection, address);
+        if (toolbar != null) {
+            if (browser == toolbar && toolbar.toolbarEditorHasFocus()) openBrowserKeyboard(selection, toolbar);
             else clearInputSelection();
             return;
         }
@@ -1389,7 +1389,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (inputSelection != selection) return;
-                    if ((selectedAddress != null && selectedAddress.addressHasFocus())
+                    if ((selectedToolbar != null && selectedToolbar.toolbarEditorHasFocus())
                             || (selectedField != null && selectedField.equals(focusedEditable()))) return;
                     if (selectedWebField != null) {
                         selectedWebField.checkFocus(new android.webkit.ValueCallback<String>() {
