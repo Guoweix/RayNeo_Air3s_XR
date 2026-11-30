@@ -114,10 +114,14 @@ elif [[ "$BROWSER_ONLY" == true ]]; then
     mkdir -p "$OUT/sbs"
 fi
 add_secondary
+browser_feature_args=()
+if [[ -n "${XRDESK_BROWSER_FEATURE:-}" ]]; then
+    browser_feature_args=(-e browserFeature "$XRDESK_BROWSER_FEATURE")
+fi
 run_checks() {
     device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPUT_ONLY:-false}" \
         -e browserDefaults "${XRDESK_BROWSER_DEFAULTS:-false}" \
-        -e browserFeature "${XRDESK_BROWSER_FEATURE:-}" \
+        "${browser_feature_args[@]}" \
         -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
         -e imuChecks "${XRDESK_IMU_CHECKS:-false}" \
         -e browserOnly "$BROWSER_ONLY" \
