@@ -1,26 +1,26 @@
-package com.xrctrl;
+package com.rayneo.imu;
 
 // Madgwick AHRS / IMU fusion (S. Madgwick, 2010), 9-axis with 6-axis fallback.
 // Turns the glasses' raw acc/gyro/mag into a 3DoF orientation quaternion,
 // replicating what libRayNeoXRMiniSDK.GetHeadTrackerPose() does on Linux.
-class MadgwickAHRS {
+public class MadgwickAHRS {
     private float q0 = 1f, q1 = 0f, q2 = 0f, q3 = 0f;
     private final float beta;
 
-    MadgwickAHRS(float beta) {
+    public MadgwickAHRS(float beta) {
         this.beta = beta;
     }
 
-    float[] getQuaternion() {
+    public float[] getQuaternion() {
         return new float[]{q0, q1, q2, q3};
     }
 
-    void reset() {
+    public void reset() {
         q0 = 1f; q1 = 0f; q2 = 0f; q3 = 0f;
     }
 
     // gyro in rad/s, acc/mag in any consistent unit, dt in seconds
-    void update(float gx, float gy, float gz,
+    public void update(float gx, float gy, float gz,
                 float ax, float ay, float az,
                 float mx, float my, float mz,
                 float dt) {

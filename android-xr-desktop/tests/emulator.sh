@@ -21,6 +21,9 @@ device() {
     "$ADB" -s "$SERIAL" "$@"
 }
 
+BROWSER_ONLY="${XRDESK_BROWSER_ONLY:-false}"
+if [[ "${XRDESK_IMU_CHECKS:-false}" == true ]]; then BROWSER_ONLY=true; fi
+
 bash "$PROJECT/build.sh"
 OUT="$PROJECT/build/emulator-tests"
 mkdir -p "$OUT"
@@ -47,7 +50,7 @@ package_test() {
     device install -r "$OUT/$name.apk"
 }
 
-if [[ "${XRDESK_BROWSER_ONLY:-false}" != true ]]; then
+if [[ "$BROWSER_ONLY" != true ]]; then
     compile "$OUT/fixture" "$JAR" "$PROJECT/tests/FixtureActivity.java"
     # Fill a 40-slot desktop page so the paging checks still exercise two pages.
     fixtures=(alpha bravo charlie escape)
@@ -91,7 +94,7 @@ device shell settings delete global overlay_display_devices
 add_secondary() {
     device emu multidisplay add 1 1920 1080 160 0 | tr -d '\r' | grep -qx OK
 }
-if [[ "${XRDESK_BROWSER_ONLY:-false}" == true ]]; then
+if [[ "$BROWSER_ONLY" == true ]]; then
     device shell am force-stop com.xrdesk
     device emu multidisplay del 1
     device shell rm -f /data/local/tmp/xrdesk-browser-captured
@@ -101,7 +104,8 @@ if [[ "${XRDESK_BROWSER_ONLY:-false}" == true ]]; then
 fi
 add_secondary
 device shell am instrument -w -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
-    -e browserOnly "${XRDESK_BROWSER_ONLY:-false}" \
+    -e imuChecks "${XRDESK_IMU_CHECKS:-false}" \
+    -e browserOnly "$BROWSER_ONLY" \
     -e backHelperOnly "${XRDESK_BACK_HELPER_ONLY:-false}" com.xrdesk.checks/com.xrdesk.WorkspaceChecks \
     | tee "$OUT/results.txt" | while IFS= read -r line; do
         line="${line%$'\r'}"

@@ -63,7 +63,7 @@ echo "[2/7] aapt2 link (manifest + res -> base.apk, R.java)"
     "$OUT/res.zip"
 
 echo "[3/7] javac"
-find "$PROJ/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
+find "$PROJ/src" "$PROJ/../shared/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac \
     -source 1.8 -target 1.8 \
     -bootclasspath "$AJAR" \

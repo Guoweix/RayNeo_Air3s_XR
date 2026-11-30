@@ -104,6 +104,30 @@ function targetCenter(gl, { x, width, height }) {
     return Math.round(sum / count);
 }
 
+const headCheck = document.querySelector('#head-check');
+headCheck.addEventListener('click', () => {
+    const enabled = headCheck.getAttribute('aria-pressed') !== 'true';
+    headCheck.setAttribute('aria-pressed', String(enabled));
+    report(enabled ? 'Head pose checks enabled' : 'Head pose checks disabled');
+});
+
+function viewAngles(view) {
+    // The view matrix is the transpose of the eye's rotation.
+    const m = view.transform.inverse.matrix;
+    const degrees = 180 / Math.PI;
+    return [Math.atan2(m[2], m[10]), Math.asin(-m[6]), Math.atan2(m[4], m[5])]
+        .map(value => value * degrees);
+}
+
+function checkHeadAngles(views, expected) {
+    for (const view of views) {
+        const measured = viewAngles(view);
+        assert(measured.every((angle, i) => Math.abs(angle - expected[i]) < 0.01),
+            view.eye + ' view yaw/pitch/roll ' + measured.join('/') + ' expected ' + expected.join('/'));
+    }
+    return viewAngles(views[0]).map(angle => Math.abs(angle) < 0.005 ? '0.00' : angle.toFixed(2)).join('/');
+}
+
 async function start() {
     enter.disabled = true;
     try {
@@ -132,6 +156,10 @@ async function start() {
         exit.hidden = false;
         let frames = 0;
         let firstPose;
+        let headStage = 0;
+        let fallbackMatrix;
+        const checkingHead = headCheck.getAttribute('aria-pressed') === 'true';
+        const startedWithFallback = window.xrDeskPose.read() === 'null';
         function draw(time, frame) {
             try {
                 const pose = frame.getViewerPose(space);
@@ -145,15 +173,42 @@ async function start() {
                     firstPose = left.transform.inverse.matrix[2];
                     assert(left.transform.inverse.matrix[12] > 0 &&
                         right.transform.inverse.matrix[12] < 0, 'Missing stereo eye offsets');
-                    const leftCenter = targetCenter(gl, layer.getViewport(left));
-                    const rightCenter = targetCenter(gl, layer.getViewport(right));
-                    assert(leftCenter - rightCenter > 30, 'Missing rendered stereo disparity');
-                    report('PASS immersive-vr frame; SBS 1920x1080; target centers left='
-                        + leftCenter + ' right=' + rightCenter);
+                    if (startedWithFallback) {
+                        const leftCenter = targetCenter(gl, layer.getViewport(left));
+                        const rightCenter = targetCenter(gl, layer.getViewport(right));
+                        assert(leftCenter - rightCenter > 30, 'Missing rendered stereo disparity');
+                        report('PASS immersive-vr frame; SBS 1920x1080; target centers left='
+                            + leftCenter + ' right=' + rightCenter);
+                    }
                 } else if (frames === 12) {
                     assert(gl.getError() === gl.NO_ERROR, 'WebGL rendering or SBS presentation failed');
-                    assert(left.transform.inverse.matrix[2] !== firstPose, 'Simulated yaw did not change');
-                    report('PASS simulated pose changed across XR frames');
+                    if (startedWithFallback && window.xrDeskPose.read() === 'null') {
+                        assert(left.transform.inverse.matrix[2] !== firstPose, 'Simulated yaw did not change');
+                        report('PASS simulated pose changed across XR frames');
+                    }
+                }
+                if (checkingHead) {
+                    const nativePose = JSON.parse(window.xrDeskPose.read());
+                    if (nativePose && headStage < 2) {
+                        assert(Number.isFinite(nativePose.timestampNs), 'Missing native pose timestamp');
+                        // The shell sends the next command only after the previous assertion passes.
+                        const expected = headStage === 0 ? [30, 15, 10] : [0, 0, 0];
+                        const measured = viewAngles(left);
+                        if (measured.every((angle, i) => Math.abs(angle - expected[i]) < 0.01)) {
+                            const angles = checkHeadAngles(pose.views, expected);
+                            report(headStage++ === 0
+                                ? 'PASS injected yaw/pitch/roll 30/15/10 deg -> view matrix ' + angles + ' deg'
+                                : 'PASS recenter -> view matrix ' + angles + ' deg');
+                        }
+                    } else if (!nativePose && headStage === 2) {
+                        const yawTerm = left.transform.inverse.matrix[2];
+                        if (fallbackMatrix === undefined) fallbackMatrix = yawTerm;
+                        else if (fallbackMatrix !== yawTerm) {
+                            assert(gl.getError() === gl.NO_ERROR, 'Fallback rendering failed');
+                            report('PASS no IMU: fallback animated after clearing the injected pose');
+                            headStage++;
+                        }
+                    }
                 }
                 xrSession.requestAnimationFrame(draw);
             } catch (error) {

@@ -25,6 +25,7 @@ public final class BrowserActivity extends Activity {
     private static final String ORIGIN = "https://xrdesk.local";
     private static final String HOME = ORIGIN + "/index.html";
     private WebView web;
+    private UsbImuPoseSource imu;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -41,6 +42,8 @@ public final class BrowserActivity extends Activity {
                 return insets;
             }
         });
+        imu = new UsbImuPoseSource(this);
+        web.addJavascriptInterface(HeadPoseBridge.INSTANCE, "xrDeskPose");
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
@@ -119,6 +122,20 @@ public final class BrowserActivity extends Activity {
                 else BrowserActivity.super.onBackPressed();
             }
         });
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        HeadPoseBridge.INSTANCE.attach(imu);
+        imu.start();
+    }
+
+    @Override
+    protected void onStop() {
+        imu.stop();
+        HeadPoseBridge.INSTANCE.detach(imu);
+        super.onStop();
     }
 
     @Override

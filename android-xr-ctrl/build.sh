@@ -5,8 +5,8 @@ set -euo pipefail
 SDK=/home/gwx/Android/sdk
 BT="$SDK/build-tools/35.0.0"
 AJAR="$SDK/platforms/android-35/android.jar"
-JDK8=/usr/lib/jvm/java-8-openjdk
-JDK17=/usr/lib/jvm/java-17-openjdk
+JDK8="${JAVA_HOME:-/usr/lib/jvm/java-8-openjdk}"
+JDK17="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk}"
 PROJ="$(cd "$(dirname "$0")" && pwd)"
 OUT="$PROJ/build"
 
@@ -22,8 +22,8 @@ echo "[1/6] aapt2 link (manifest -> binary + R.java)"
     --manifest "$PROJ/AndroidManifest.xml" \
     --java "$OUT/gen"
 
-echo "[2/6] javac (JDK8, against android.jar)"
-find "$PROJ/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
+echo "[2/6] javac (Java 8 target, against android.jar)"
+find "$PROJ/src" "$PROJ/../shared/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JDK8/bin/javac" \
     -source 1.8 -target 1.8 \
     -bootclasspath "$AJAR" \

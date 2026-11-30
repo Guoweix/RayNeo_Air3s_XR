@@ -1,5 +1,9 @@
 package com.xrctrl;
 
+import com.rayneo.imu.MadgwickAHRS;
+import com.rayneo.imu.XrProtocol;
+import com.rayneo.imu.XrHidReports;
+
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.app.Presentation;
@@ -351,19 +355,8 @@ public class MainActivity extends Activity {
             return;
         }
 
-        epIn = null;
-        epOut = null;
-        for (int e = 0; e < hidInterface.getEndpointCount(); e++) {
-            UsbEndpoint ep = hidInterface.getEndpoint(e);
-            int t = ep.getType();
-            if (t != UsbConstants.USB_ENDPOINT_XFER_BULK
-                    && t != UsbConstants.USB_ENDPOINT_XFER_INT) continue;
-            if (ep.getDirection() == UsbConstants.USB_DIR_IN) {
-                if (epIn == null) epIn = ep;
-            } else {
-                if (epOut == null) epOut = ep;
-            }
-        }
+        epIn = XrHidReports.endpoint(hidInterface, UsbConstants.USB_DIR_IN);
+        epOut = XrHidReports.endpoint(hidInterface, UsbConstants.USB_DIR_OUT);
         log(String.format(Locale.US, "claimed iface id=%d, epIn=%s epOut=%s",
                 hidInterface.getId(),
                 epIn == null ? "none" : String.format("0x%02x", epIn.getAddress()),
@@ -389,16 +382,7 @@ public class MainActivity extends Activity {
             log("not connected");
             return;
         }
-        byte[] cmd = XrProtocol.buildCommand(type, value);
-        int n = -1;
-        if (epOut != null) {
-            n = connection.bulkTransfer(epOut, cmd, cmd.length, 500);
-        }
-        if (n < 0) {
-            // fall back to a HID SET_REPORT control transfer
-            n = connection.controlTransfer(0x21, 0x09, 0x0200, hidInterface.getId(),
-                    cmd, cmd.length, 500);
-        }
+        int n = XrHidReports.send(connection, hidInterface, epOut, type, value);
         log(String.format(Locale.US, "TX type=0x%02x value=%d -> %d", type, value, n));
 
         // after a display-mode change, ask the glasses to report the new state
@@ -415,7 +399,7 @@ public class MainActivity extends Activity {
         while (running) {
             int n;
             try {
-                n = connection.bulkTransfer(epIn, buf, buf.length, 500);
+                n = XrHidReports.read(connection, epIn, buf);
             } catch (Exception ex) {
                 log("read error: " + ex);
                 break;

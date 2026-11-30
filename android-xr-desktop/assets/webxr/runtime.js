@@ -7,23 +7,31 @@
     const unsupported = () => new DOMException('Unsupported XR configuration', 'NotSupportedError');
     let activeSession;
 
-    // Replace this source with a timestamped IMU pose when hardware is available.
-    const poseSource = {
-        sample(time) {
-            return { yaw: 0.08 * Math.sin(time / 1100), pitch: 0.04 * Math.sin(time / 1700) };
-        }
-    };
+    const identity = { w: 1, x: 0, y: 0, z: 0 };
 
-    function eyeView(eye, offset, { yaw, pitch }) {
-        const cy = Math.cos(yaw), sy = Math.sin(yaw);
-        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    function sampleOrientation(time) {
+        const pose = JSON.parse(window.xrDeskPose?.read() ?? 'null');
+        const norm = pose && Math.hypot(pose.w, pose.x, pose.y, pose.z);
+        if (Number.isFinite(norm) && norm > 0) {
+            return { w: pose.w / norm, x: pose.x / norm, y: pose.y / norm, z: pose.z / norm };
+        }
+        // Preserve the original animated orientation when neither native source has a sample.
+        const yaw = 0.04 * Math.sin(time / 1100);
+        const pitch = 0.02 * Math.sin(time / 1700);
+        return { w: Math.cos(yaw) * Math.cos(pitch), x: Math.cos(yaw) * Math.sin(pitch),
+            y: Math.sin(yaw) * Math.cos(pitch), z: -Math.sin(yaw) * Math.sin(pitch) };
+    }
+
+    function eyeView(eye, offset, { w, x, y, z }) {
+        const xx = 1 - 2 * (y * y + z * z), xy = 2 * (x * y - w * z), xz = 2 * (x * z + w * y);
+        const yx = 2 * (x * y + w * z), yy = 1 - 2 * (x * x + z * z), yz = 2 * (y * z - w * x);
+        const zx = 2 * (x * z - w * y), zy = 2 * (y * z + w * x), zz = 1 - 2 * (x * x + y * y);
         const matrix = new Float32Array([
-            cy, 0, -sy, 0, sy * sp, cp, cy * sp, 0, sy * cp, -sp, cy * cp, 0,
-            cy * offset, 0, -sy * offset, 1
+            xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0,
+            xx * offset, yx * offset, zx * offset, 1
         ]);
         const inverse = new Float32Array([
-            cy, sy * sp, sy * cp, 0, 0, cp, -sp, 0, -sy, cy * sp, cy * cp, 0,
-            -offset, 0, 0, 1
+            xx, xy, xz, 0, yx, yy, yz, 0, zx, zy, zz, 0, -offset, 0, 0, 1
         ]);
         const near = 0.05, far = 100;
         const projectionMatrix = new Float32Array([
@@ -143,12 +151,12 @@
             this.frameHandle = null;
             const layer = this.renderState.baseLayer;
             const handles = [...this.callbacks.keys()];
-            const pose = poseSource.sample(time);
+            const pose = sampleOrientation(time);
             const frame = {
                 session: this,
                 getViewerPose: space => {
                     if (this !== activeSession || !this.spaces.has(space)) return null;
-                    const relativePose = this.spaces.get(space) === 'local' ? pose : { yaw: 0, pitch: 0 };
+                    const relativePose = this.spaces.get(space) === 'local' ? pose : identity;
                     return { views: [eyeView('left', -0.032, relativePose),
                         eyeView('right', 0.032, relativePose)] };
                 }

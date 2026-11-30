@@ -157,6 +157,11 @@ public class MainActivity extends Activity {
             if (cmd == null) return;
             Log.i(TAG, "CMD " + cmd);
             if ("pad_trace".equals(cmd)) padTrace.setEnabled(intent.getBooleanExtra("enabled", true));
+            else if ("head".equals(cmd)) HeadPoseBridge.INSTANCE.inject(
+                    intent.getFloatExtra("yaw", 0), intent.getFloatExtra("pitch", 0),
+                    intent.getFloatExtra("roll", 0));
+            else if ("head_clear".equals(cmd)) HeadPoseBridge.INSTANCE.clearFake();
+            else if ("recenter".equals(cmd)) HeadPoseBridge.INSTANCE.recenter();
             else if ("start".equals(cmd)) startDesk();
             else if ("stop".equals(cmd)) stopDesk();
             else if ("desk".equals(cmd)) bringDesktop();

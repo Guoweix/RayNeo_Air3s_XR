@@ -38,6 +38,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private boolean backHelperOnly;
     private long downTime;
     private boolean browserOnly;
+    private boolean imuChecks;
     private float pointerX;
     private float pointerY;
 
@@ -46,7 +47,8 @@ public final class WorkspaceChecks extends Instrumentation {
         super.onCreate(args);
         workspaceGesturesOnly = args != null && "true".equals(args.getString("workspaceGesturesOnly"));
         backHelperOnly = args != null && "true".equals(args.getString("backHelperOnly"));
-        browserOnly = args != null && "true".equals(args.getString("browserOnly"));
+        imuChecks = args != null && "true".equals(args.getString("imuChecks"));
+        browserOnly = imuChecks || args != null && "true".equals(args.getString("browserOnly"));
         start();
     }
 
@@ -248,16 +250,37 @@ public final class WorkspaceChecks extends Instrumentation {
         awaitNode(glasses, "XR Desk WebXR test");
         passed("browser grid launch, allowlisted navigation, touchpad click, scroll and Back");
 
+        if (imuChecks) {
+            click(glasses, "Check head pose");
+            awaitNode(glasses, "Head pose checks enabled");
+        }
         click(glasses, "Enter VR");
         awaitNode(glasses, "Exit VR");
         await("immersive-vr and simulated pose assertions", () ->
                 shell("logcat -d -s XRDeskWebXR:I").contains("PASS simulated pose changed"));
+        if (imuChecks) {
+            headCommand("head --ef yaw 0.5235988 --ef pitch 0.2617994 --ef roll 0.17453293");
+            awaitPoseLog("PASS injected yaw/pitch/roll 30/15/10 deg -> view matrix 30.00/15.00/10.00 deg");
+            headCommand("recenter");
+            awaitPoseLog("PASS recenter -> view matrix");
+            headCommand("head_clear");
+            awaitPoseLog("PASS no IMU: fallback animated after clearing the injected pose");
+            passed("injected 3DoF view matrices, recenter and no-device fallback");
+        }
         sendStatus(Activity.RESULT_OK, bundle("XRDESK_BROWSER_SCREENSHOT\n"));
         await("host SBS capture", () -> shell("cat /data/local/tmp/xrdesk-browser-captured").trim().equals("ok"));
         tapBackOnPhone();
         awaitNode(glasses, "PASS session ended; Web page restored");
         require(findNode(0, "XR 触控板") != null, "XR session displaced the phone touchpad");
         passed("immersive-vr, stereo framebuffer and Back to the Web page");
+    }
+
+    private void headCommand(String command) throws IOException {
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd " + command);
+    }
+
+    private void awaitPoseLog(String message) throws Exception {
+        await(message, () -> shell("logcat -d -s XRDeskWebXR:I").contains(message));
     }
 
     private void tapBackOnPhone() throws Exception {
