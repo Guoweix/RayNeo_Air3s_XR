@@ -23,7 +23,7 @@ device() {
 
 BROWSER_ONLY="${XRDESK_BROWSER_ONLY:-false}"
 if [[ "${XRDESK_IMU_CHECKS:-false}" == true || "${XRDESK_BROWSER_DEFAULTS:-false}" == true \
-        || "${XRDESK_BOOKMARK_CHECKS:-false}" == true ]]; then
+        || "${XRDESK_BOOKMARK_CHECKS:-false}" == true || -n "${XRDESK_BROWSER_FEATURE:-}" ]]; then
     BROWSER_ONLY=true
 fi
 
@@ -117,6 +117,7 @@ add_secondary
 run_checks() {
     device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPUT_ONLY:-false}" \
         -e browserDefaults "${XRDESK_BROWSER_DEFAULTS:-false}" \
+        -e browserFeature "${XRDESK_BROWSER_FEATURE:-}" \
         -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
         -e imuChecks "${XRDESK_IMU_CHECKS:-false}" \
         -e browserOnly "$BROWSER_ONLY" \
@@ -128,6 +129,10 @@ run_checks() {
         run_checks -e bookmarkPhase save
         device shell am force-stop com.xrdesk
         run_checks -e bookmarkPhase restore
+    elif [[ "${XRDESK_BROWSER_FEATURE:-}" == history ]]; then
+        run_checks -e featurePhase save
+        device shell am force-stop com.xrdesk
+        run_checks -e featurePhase restore
     else
         run_checks
     fi
@@ -158,6 +163,15 @@ run_checks() {
                 device shell dumpsys window displays > "$OUT/input-$scenario-windows.txt"
                 device exec-out screencap -p > "$OUT/input-$scenario-phone.png"
                 ;;
+            "XRDESK_FEATURE_SCREENSHOT "*)
+                feature="${line#XRDESK_FEATURE_SCREENSHOT }"
+                [[ "$feature" =~ ^[a-z-]+$ ]]
+                device emu screenrecord screenshot --display 1 "$OUT/sbs"
+                capture="$(find "$OUT/sbs" -maxdepth 1 -name '*.png' -print -quit)"
+                test -s "$capture"
+                mv "$capture" "$OUT/browser-$feature.png"
+                device shell "echo $feature > /data/local/tmp/xrdesk-feature-captured"
+                ;;
             XRDESK_REPLUG_REMOVE)
                 device emu multidisplay del 1 | tr -d '\r' | grep -qx OK
                 ;;
@@ -167,7 +181,7 @@ run_checks() {
         esac
     done
 grep -Eq '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt"
-if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true ]]; then
+if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true || "${XRDESK_BROWSER_FEATURE:-}" == history ]]; then
     [[ "$(grep -Ec '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt")" == 2 ]]
 fi
 

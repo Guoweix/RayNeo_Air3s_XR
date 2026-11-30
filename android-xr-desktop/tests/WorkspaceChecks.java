@@ -41,6 +41,8 @@ public final class WorkspaceChecks extends Instrumentation {
     private boolean browserOnly;
     private boolean browserDefaults;
     private String bookmarkPhase;
+    private String browserFeature;
+    private String featurePhase;
     private boolean imuChecks;
     private boolean inputOnly;
     private int originalImePolicy = -1;
@@ -56,7 +58,9 @@ public final class WorkspaceChecks extends Instrumentation {
         inputOnly = args != null && "true".equals(args.getString("inputOnly"));
         browserDefaults = args != null && "true".equals(args.getString("browserDefaults"));
         bookmarkPhase = args == null ? "" : args.getString("bookmarkPhase", "");
-        browserOnly = browserDefaults || !bookmarkPhase.isEmpty() || imuChecks
+        browserFeature = args == null ? "" : args.getString("browserFeature", "");
+        featurePhase = args == null ? "" : args.getString("featurePhase", "");
+        browserOnly = browserDefaults || !bookmarkPhase.isEmpty() || !browserFeature.isEmpty() || imuChecks
                 || args != null && "true".equals(args.getString("browserOnly"));
         start();
     }
@@ -96,7 +100,8 @@ public final class WorkspaceChecks extends Instrumentation {
                 return;
             }
             if (browserOnly) {
-                if (!bookmarkPhase.isEmpty()) checkBookmarks();
+                if (!browserFeature.isEmpty()) checkBrowserFeature();
+                else if (!bookmarkPhase.isEmpty()) checkBookmarks();
                 else if (browserDefaults) checkBrowserDefaults();
                 else checkBrowser();
                 result.putString("stream", "\nXR Desk emulator checks passed.\n");
@@ -474,6 +479,47 @@ public final class WorkspaceChecks extends Instrumentation {
         if (findEditableOnGlasses() == null) openAddressForInputCheck("https://m.bilibili.com/search");
         await("Bilibili homepage search box", 45_000, () -> findEditableOnGlasses() != null);
         checkPhoneTextInput("bilibili", null, null);
+    }
+
+    private void checkBrowserFeature() throws Exception {
+        require("history".equals(browserFeature), "Unknown browser feature " + browserFeature);
+        launchBrowserFromGrid();
+        String details = "https://xrdesk.local/details.html";
+        String detailsEntry = "打开历史 " + details;
+        String homeEntry = "打开历史 " + BUNDLED_HOME;
+        if ("save".equals(featurePhase)) {
+            openAddressForInputCheck(details);
+            awaitNode(glasses, "Browser navigation test");
+            openAddressForInputCheck(BUNDLED_HOME);
+            awaitNode(glasses, "XR Desk WebXR test");
+            click(glasses, "访问历史");
+            require(awaitNode(glasses, homeEntry).top < awaitNode(glasses, detailsEntry).top,
+                    "History is not newest-first");
+            captureBrowserFeature("history");
+            click(glasses, detailsEntry);
+            awaitNode(glasses, "Browser navigation test");
+            passed("recent visits ordered newest-first and open the original page");
+        } else {
+            click(glasses, "访问历史");
+            awaitNode(glasses, detailsEntry);
+            awaitNode(glasses, homeEntry);
+            click(glasses, detailsEntry);
+            awaitNode(glasses, "Browser navigation test");
+            click(glasses, "访问历史");
+            click(glasses, "清空历史");
+            awaitNode(glasses, "暂无访问记录");
+            require(findNode(glasses, detailsEntry) == null && findNode(glasses, homeEntry) == null,
+                    "Cleared history still contains the test visits");
+            passed("history restored after restarting XR Desk and can be cleared");
+        }
+    }
+
+    private void captureBrowserFeature(String name) throws Exception {
+        shell("rm -f /data/local/tmp/xrdesk-feature-captured");
+        SystemClock.sleep(500);
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_FEATURE_SCREENSHOT " + name + "\n"));
+        await("host screenshot for " + name, () ->
+                name.equals(shell("cat /data/local/tmp/xrdesk-feature-captured").trim()));
     }
 
     private void openAddressForInputCheck(String url) throws Exception {

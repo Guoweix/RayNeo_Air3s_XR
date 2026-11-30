@@ -22,6 +22,8 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.util.Log;
 import android.view.WindowInsets;
 import android.webkit.ConsoleMessage;
@@ -58,9 +60,12 @@ public final class BrowserActivity extends Activity {
     private static final String TEST_PAGE = ORIGIN + "/index.html";
     private static final String HOME = "https://www.google.com/";
     private static final String BOOKMARKS_KEY = "bookmarks";
+    private static final String RECENT_VISITS_KEY = "recentVisits";
+    private static final int RECENT_VISIT_LIMIT = 50;
     private static final Pattern CHROME_VERSION = Pattern.compile("\\bChrome/([0-9.]+)");
     private final Handler ui = new Handler();
     private final ArrayList<String> history = new ArrayList<>();
+    private final ArrayList<String> recentVisits = new ArrayList<>();
     private final ArrayList<LinearLayout> toolbars = new ArrayList<>();
     private final ArrayList<Button> bookmarkButtons = new ArrayList<>();
     private final ArrayList<LinearLayout> bookmarkBars = new ArrayList<>();
@@ -78,6 +83,7 @@ public final class BrowserActivity extends Activity {
     private WebView active;
     private FrameLayout contents;
     private LinearLayout bookmarkRow;
+    private LinearLayout historyPanel;
     private ImageView mirror;
     private Bitmap visibleCopy;
     private Bitmap nextCopy;
@@ -111,6 +117,7 @@ public final class BrowserActivity extends Activity {
         root.addView(bookmarkRow, new LinearLayout.LayoutParams(-1, dp(44)));
         loadBookmarks();
         renderBookmarks();
+        loadRecentVisits();
         contents = new FrameLayout(this);
         root.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -210,6 +217,12 @@ public final class BrowserActivity extends Activity {
         bookmarkButtons.add(addButton(bar, "☆", "收藏当前页", interactive, new Runnable() {
             @Override public void run() { toggleBookmark(); }
         }, dp(48)));
+        addButton(bar, "历史", "访问历史", interactive, new Runnable() {
+            @Override public void run() {
+                if (historyPanel == null) showHistoryPanel();
+                else closeHistoryPanel();
+            }
+        }, dp(64));
         addButton(bar, "回正", "回正", interactive, new Runnable() {
             @Override
             public void run() {
@@ -428,6 +441,108 @@ public final class BrowserActivity extends Activity {
         }
     }
 
+    private void loadRecentVisits() {
+        try {
+            JSONArray saved = new JSONArray(getPreferences(MODE_PRIVATE).getString(RECENT_VISITS_KEY, "[]"));
+            for (int index = 0; index < saved.length() && recentVisits.size() < RECENT_VISIT_LIMIT; index++) {
+                String url = saved.optString(index);
+                if (isHttps(url) && !recentVisits.contains(url)) recentVisits.add(url);
+            }
+        } catch (JSONException e) {
+            Log.w(TAG, "Unable to read saved browsing history", e);
+        }
+    }
+
+    private void saveRecentVisits() {
+        getPreferences(MODE_PRIVATE).edit()
+                .putString(RECENT_VISITS_KEY, new JSONArray(recentVisits).toString()).apply();
+    }
+
+    private void rememberVisit(String url) {
+        if (!recentVisits.isEmpty() && url.equals(recentVisits.get(0))) return;
+        recentVisits.remove(url);
+        recentVisits.add(0, url);
+        if (recentVisits.size() > RECENT_VISIT_LIMIT) recentVisits.remove(RECENT_VISIT_LIMIT);
+        saveRecentVisits();
+        if (historyPanel != null) showHistoryPanel();
+    }
+
+    private void showHistoryPanel() {
+        closeHistoryPanel();
+        controls.browserInputInvalidated(this);
+        historyPanel = new LinearLayout(this);
+        historyPanel.setBackgroundColor(0xff122034);
+        historyPanel.setClickable(true);
+        ScrollView leftScroll = null;
+        for (int eye = 0; eye < toolbars.size(); eye++) {
+            boolean interactive = eye == 0;
+            LinearLayout pane = new LinearLayout(this);
+            pane.setOrientation(LinearLayout.VERTICAL);
+            pane.setPadding(dp(16), dp(12), dp(16), dp(12));
+            if (!interactive) pane.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            historyPanel.addView(pane, new LinearLayout.LayoutParams(0, -1, 1));
+
+            LinearLayout heading = new LinearLayout(this);
+            heading.setGravity(Gravity.CENTER_VERTICAL);
+            TextView title = new TextView(this);
+            title.setText("历史记录");
+            title.setTextSize(20);
+            title.setTextColor(0xfff1f7ff);
+            heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+            Button clear = addButton(heading, "清空", "清空历史", interactive, new Runnable() {
+                @Override public void run() {
+                    recentVisits.clear();
+                    saveRecentVisits();
+                    showHistoryPanel();
+                }
+            }, dp(72));
+            clear.setEnabled(!recentVisits.isEmpty());
+            addButton(heading, "关闭", "关闭历史", interactive, new Runnable() {
+                @Override public void run() { closeHistoryPanel(); }
+            }, dp(72));
+            pane.addView(heading, new LinearLayout.LayoutParams(-1, dp(44)));
+            if (recentVisits.isEmpty()) {
+                TextView empty = new TextView(this);
+                empty.setText("暂无访问记录");
+                empty.setTextColor(0xffa7bad2);
+                empty.setPadding(0, dp(16), 0, 0);
+                pane.addView(empty);
+                continue;
+            }
+            ScrollView scroll = new ScrollView(this);
+            if (interactive) leftScroll = scroll;
+            else if (leftScroll != null) {
+                leftScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+                    @Override public void onScrollChange(View view, int x, int y, int oldX, int oldY) {
+                        scroll.scrollTo(x, y);
+                    }
+                });
+            }
+            LinearLayout list = new LinearLayout(this);
+            list.setOrientation(LinearLayout.VERTICAL);
+            scroll.addView(list);
+            pane.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            for (String url : recentVisits) {
+                LinearLayout row = new LinearLayout(this);
+                list.addView(row, new LinearLayout.LayoutParams(-1, dp(44)));
+                Button item = addButton(row, url, "打开历史 " + url, interactive, new Runnable() {
+                    @Override public void run() {
+                        closeHistoryPanel();
+                        openAddress(url);
+                    }
+                }, -1);
+                item.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            }
+        }
+        contents.addView(historyPanel, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void closeHistoryPanel() {
+        if (historyPanel == null) return;
+        contents.removeView(historyPanel);
+        historyPanel = null;
+    }
+
     String currentAddress() {
         return historyIndex >= 0 ? history.get(historyIndex) : HOME;
     }
@@ -466,6 +581,7 @@ public final class BrowserActivity extends Activity {
 
     private void recordVisit(WebView view, String url, boolean reload) {
         if (view != active || url == null || !isHttps(url)) return;
+        rememberVisit(url);
         if (!url.equals(currentAddress())) controls.browserInputInvalidated(this);
         if (restoringHistory && historyIndex >= 0) {
             history.set(historyIndex, url);
@@ -491,6 +607,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void openPageInBrowser(String url, boolean fromHistory) {
+        closeHistoryPanel();
         controls.browserInputInvalidated(this);
         WebView destination = isPage(url) ? web : externalView();
         WebView previous = active;
@@ -703,6 +820,10 @@ public final class BrowserActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (historyPanel != null) {
+            closeHistoryPanel();
+            return;
+        }
         if (active == external) {
             backOrDesk();
             return;

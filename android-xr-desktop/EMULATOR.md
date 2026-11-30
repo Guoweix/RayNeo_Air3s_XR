@@ -130,6 +130,8 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 
 点工具栏的空心星收藏当前页。收藏栏会显示保存的页面，点名称打开，点旁边的「×」删除。收藏保存在本机。用 `XRDESK_BOOKMARK_CHECKS=true bash tests/emulator.sh` 验证添加、跳转、重启后保留及删除。
 
+点「历史」可打开最近访问的 50 个网址。记录保存在本机，点条目打开页面，点「清空」删除列表。用 `XRDESK_BROWSER_FEATURE=history bash tests/emulator.sh` 验证顺序、重启恢复、跳转和清空，副屏截图为 `build/emulator-tests/browser-history.png`。
+
 ```bash
 XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
 XRDESK_BROWSER_ONLY=true XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh
