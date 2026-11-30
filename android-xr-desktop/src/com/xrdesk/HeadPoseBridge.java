@@ -37,6 +37,11 @@ final class HeadPoseBridge {
         return sample != null || usb == null ? sample : usb.latest();
     }
 
+    synchronized void logStatus() {
+        String source = fake.latest() != null ? "fake" : latest() != null ? "usb" : "fallback";
+        android.util.Log.i("XRDeskImu", "source=" + source + " pose=" + read());
+    }
+
     @JavascriptInterface
     public synchronized String read() {
         HeadPoseSource.Sample sample = latest();

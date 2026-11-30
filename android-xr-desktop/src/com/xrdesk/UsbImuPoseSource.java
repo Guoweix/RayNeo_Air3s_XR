@@ -102,6 +102,7 @@ final class UsbImuPoseSource implements HeadPoseSource {
         Intent result = new Intent("com.xrdesk.IMU_PERMISSION").setPackage(context.getPackageName());
         PendingIntent callback = PendingIntent.getBroadcast(context, device.getDeviceId(),
                 result, PendingIntent.FLAG_IMMUTABLE);
+        Log.i(TAG, "Requesting Air 3s USB permission");
         manager.requestPermission(device, callback);
         permissionRequestedFor = device.getDeviceId();
     }
@@ -116,6 +117,7 @@ final class UsbImuPoseSource implements HeadPoseSource {
             if (connection == null) return;
             try {
                 if (!connection.claimInterface(hid, true)) continue;
+                Log.i(TAG, "Air 3s USB permission granted; claimed HID interface " + hid.getId());
                 UsbEndpoint out = XrHidReports.endpoint(hid, UsbConstants.USB_DIR_OUT);
                 try {
                     XrHidReports.send(connection, hid, out, XrProtocol.CMD_DEVICE_INFO, 0);
@@ -125,6 +127,7 @@ final class UsbImuPoseSource implements HeadPoseSource {
                     }
                 } finally {
                     sample = null;
+                    Log.i(TAG, "Air 3s IMU stream stopped");
                     XrHidReports.send(connection, hid, out, XrProtocol.CMD_IMU_OFF, 0);
                     connection.releaseInterface(hid);
                 }
@@ -161,7 +164,10 @@ final class UsbImuPoseSource implements HeadPoseSource {
             if (!finite(q)) return;
             Orientation orientation = SENSOR_TO_XR.multiply(new Orientation(q[0], q[1], q[2], q[3]))
                     .multiply(SENSOR_TO_XR.inverse());
-            if (initial == null) initial = orientation.inverse();
+            if (initial == null) {
+                initial = orientation.inverse();
+                Log.i(TAG, "Received Air 3s IMU samples");
+            }
             if (Thread.currentThread().isInterrupted()) return;
             sample = new Sample(initial.multiply(orientation), now, stream);
         }

@@ -184,6 +184,7 @@ public class MainActivity extends Activity {
                     intent.getFloatExtra("yaw", 0), intent.getFloatExtra("pitch", 0),
                     intent.getFloatExtra("roll", 0));
             else if ("head_clear".equals(cmd)) HeadPoseBridge.INSTANCE.clearFake();
+            else if ("head_status".equals(cmd)) HeadPoseBridge.INSTANCE.logStatus();
             else if ("recenter".equals(cmd)) HeadPoseBridge.INSTANCE.recenter();
             else if ("start".equals(cmd)) startDesk();
             else if ("stop".equals(cmd)) stopDesk();
