@@ -41,6 +41,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class BrowserActivity extends Activity {
     static final String LABEL = "VR 浏览器";
@@ -48,7 +50,9 @@ public final class BrowserActivity extends Activity {
     private static final String TAG = "XRDeskWebXR";
     private static final String ORIGIN = "https://xrdesk.local";
     private static final String VIDEO = "https://cdn.aframe.io/360-video-boilerplate/video/city.mp4";
-    private static final String HOME = ORIGIN + "/index.html";
+    private static final String TEST_PAGE = ORIGIN + "/index.html";
+    private static final String HOME = "https://www.google.com/";
+    private static final Pattern CHROME_VERSION = Pattern.compile("\\bChrome/([0-9.]+)");
     private final Handler ui = new Handler();
     private final ArrayList<String> history = new ArrayList<>();
     private final ArrayList<LinearLayout> toolbars = new ArrayList<>();
@@ -108,6 +112,7 @@ public final class BrowserActivity extends Activity {
         web = new WebView(this);
         contents.addView(web, new FrameLayout.LayoutParams(-1, -1));
         active = web;
+        useDesktopUserAgent(web);
         web.addJavascriptInterface(HeadPoseBridge.INSTANCE, "xrDeskPose");
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -168,8 +173,7 @@ public final class BrowserActivity extends Activity {
             }
         });
         updateToolbar();
-        web.requestFocus();
-        web.loadUrl(HOME);
+        openPageInBrowser(HOME, false);
     }
 
     private void addToolbar(LinearLayout container, boolean interactive) {
@@ -181,6 +185,12 @@ public final class BrowserActivity extends Activity {
         addButton(bar, "‹", "后退", interactive, new Runnable() { public void run() { navigateHistory(-1); } }, dp(44));
         addButton(bar, "›", "前进", interactive, new Runnable() { public void run() { navigateHistory(1); } }, dp(44));
         addAddress(bar, interactive);
+        addButton(bar, "首页", "首页", interactive, new Runnable() {
+            @Override public void run() { openAddress(HOME); }
+        }, dp(64));
+        addButton(bar, "刷新", "刷新", interactive, new Runnable() {
+            @Override public void run() { active.reload(); }
+        }, dp(64));
         addButton(bar, "回正", "回正", interactive, new Runnable() {
             @Override
             public void run() {
@@ -332,7 +342,7 @@ public final class BrowserActivity extends Activity {
         String url = text.trim();
         if (url.isEmpty()) return false;
         if (!url.contains("://")) url = "https://" + url;
-        if (ORIGIN.equals(url) || (ORIGIN + "/").equals(url)) url = HOME;
+        if (ORIGIN.equals(url) || (ORIGIN + "/").equals(url)) url = TEST_PAGE;
         if (!isHttps(url) || isDestroyed() || isFinishing()) return false;
         restoringHistory = false;
         openPageInBrowser(url, false);
@@ -406,6 +416,9 @@ public final class BrowserActivity extends Activity {
         if (external != null) return external;
         // The public web runs in a WebView that has no XR Desk JavaScript interfaces.
         external = new WebView(this);
+        useDesktopUserAgent(external);
+        external.getSettings().setUseWideViewPort(true);
+        external.getSettings().setLoadWithOverviewMode(true);
         external.getSettings().setJavaScriptEnabled(true);
         external.getSettings().setDomStorageEnabled(true);
         external.getSettings().setAllowFileAccess(false);
@@ -440,6 +453,13 @@ public final class BrowserActivity extends Activity {
         }
         contents.addView(externalContainer, new FrameLayout.LayoutParams(-1, -1));
         return external;
+    }
+
+    private static void useDesktopUserAgent(WebView view) {
+        Matcher chrome = CHROME_VERSION.matcher(view.getSettings().getUserAgentString());
+        String browser = chrome.find() ? "Chrome/" + chrome.group(1) + " " : "";
+        view.getSettings().setUserAgentString("Mozilla/5.0 (X11; Linux x86_64) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) " + browser + "Safari/537.36");
     }
 
     void findWebTextField(float x, float y, java.util.function.Consumer<WebTextField> result) {
@@ -562,7 +582,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private static boolean isPage(String url) {
-        return HOME.equals(url) || (ORIGIN + "/details.html").equals(url)
+        return TEST_PAGE.equals(url) || (ORIGIN + "/details.html").equals(url)
                 || (ORIGIN + "/benchmark.html").equals(url);
     }
 

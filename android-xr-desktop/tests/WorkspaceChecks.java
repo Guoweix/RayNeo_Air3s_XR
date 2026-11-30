@@ -31,6 +31,7 @@ import java.util.regex.Pattern;
 
 public final class WorkspaceChecks extends Instrumentation {
     private static final String PREFIX = "com.xrdesk.test.";
+    private static final String BUNDLED_HOME = "https://xrdesk.local/index.html";
     private UiAutomation automation;
     private WorkspaceSession session;
     private int glasses;
@@ -38,6 +39,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private boolean backHelperOnly;
     private long downTime;
     private boolean browserOnly;
+    private boolean browserDefaults;
     private boolean imuChecks;
     private boolean inputOnly;
     private int originalImePolicy = -1;
@@ -51,7 +53,8 @@ public final class WorkspaceChecks extends Instrumentation {
         backHelperOnly = args != null && "true".equals(args.getString("backHelperOnly"));
         imuChecks = args != null && "true".equals(args.getString("imuChecks"));
         inputOnly = args != null && "true".equals(args.getString("inputOnly"));
-        browserOnly = imuChecks || args != null && "true".equals(args.getString("browserOnly"));
+        browserDefaults = args != null && "true".equals(args.getString("browserDefaults"));
+        browserOnly = browserDefaults || imuChecks || args != null && "true".equals(args.getString("browserOnly"));
         start();
     }
 
@@ -90,7 +93,8 @@ public final class WorkspaceChecks extends Instrumentation {
                 return;
             }
             if (browserOnly) {
-                checkBrowser();
+                if (browserDefaults) checkBrowserDefaults();
+                else checkBrowser();
                 result.putString("stream", "\nXR Desk emulator checks passed.\n");
                 finish(Activity.RESULT_OK, result);
                 return;
@@ -280,12 +284,14 @@ public final class WorkspaceChecks extends Instrumentation {
             sendStatus(Activity.RESULT_OK, bundle("XRDESK_BACK_HELPER_START\n"));
             await("ADB shell Back helper registration", () -> onMain(BackInputBridge::isReady));
         }
-        selectAppPage("VR 浏览器");
-        click(glasses, "VR 浏览器");
+        launchBrowserFromGrid();
+        requireHistoryState(false, false);
+        openAddressForInputCheck(BUNDLED_HOME);
         awaitNode(glasses, "XR Desk WebXR test");
         String activities = displayDump(shell("dumpsys activity activities"), glasses);
         require(activities.contains("com.xrdesk/.BrowserActivity"), "Browser missing from secondary display");
-        requireHistoryState(false, false);
+        boolean canReturnToHome = findNode(glasses, "后退").isEnabled();
+        requireHistoryState(canReturnToHome, false);
         click(glasses, "输入网址");
         await("focused address bar for invalid URL", () -> {
             AccessibilityNodeInfo address = findNode(glasses, "输入网址");
@@ -299,7 +305,7 @@ public final class WorkspaceChecks extends Instrumentation {
             return address != null && "请输入有效的 HTTPS 网址".contentEquals(
                     address.getError() == null ? "" : address.getError());
         });
-        requireHistoryState(false, false);
+        requireHistoryState(canReturnToHome, false);
 
         click(glasses, "输入网址");
         await("address enables phone input", () -> {
@@ -328,13 +334,13 @@ public final class WorkspaceChecks extends Instrumentation {
                 shell("logcat -d -s XRDeskWebXR:I").contains("PASS page scrolled and button clicked"));
         tapBackOnPhone();
         awaitNode(glasses, "XR Desk WebXR test");
-        requireHistoryState(false, true);
+        requireHistoryState(canReturnToHome, true);
         click(glasses, "前进");
         awaitNode(glasses, "https://xrdesk.local/details.html");
         requireHistoryState(true, false);
         click(glasses, "后退");
         awaitNode(glasses, "XR Desk WebXR test");
-        requireHistoryState(false, true);
+        requireHistoryState(canReturnToHome, true);
         passed("browser grid launch, navigation, touchpad scroll, Back and Forward");
         passed("invalid URL stays on the original page with an address error");
         cursor(900, 430);
@@ -380,16 +386,49 @@ public final class WorkspaceChecks extends Instrumentation {
         });
     }
 
+    private void launchBrowserFromGrid() throws Exception {
+        selectAppPage("VR 浏览器");
+        click(glasses, "VR 浏览器");
+        awaitNode(glasses, "输入网址");
+    }
+
+    private void checkBrowserDefaults() throws Exception {
+        launchBrowserFromGrid();
+        awaitGooglePage();
+        passed("Google search page opened on browser launch");
+        openAddressForInputCheck(BUNDLED_HOME);
+        awaitNode(glasses, "XR Desk WebXR test");
+        String uaEvidence = "PASS desktop navigator.userAgent";
+        await("desktop navigator.userAgent", () -> shell("logcat -d -s XRDeskWebXR:I").contains(uaEvidence));
+        long before = shell("logcat -d -s XRDeskWebXR:I").lines().filter(line -> line.contains(uaEvidence)).count();
+        click(glasses, "刷新");
+        await("page JavaScript reloaded", () -> shell("logcat -d -s XRDeskWebXR:I").lines()
+                .filter(line -> line.contains(uaEvidence)).count() > before);
+        passed("desktop navigator.userAgent and Refresh");
+        click(glasses, "首页");
+        awaitGooglePage();
+        passed("Home returns to the Google search page");
+    }
+
+    private void awaitGooglePage() throws Exception {
+        await("loaded Google search page", 45_000, () -> {
+            AccessibilityNodeInfo address = findNode(glasses, "输入网址");
+            if (address == null || address.isFocused() || address.getText() == null) return false;
+            return "www.google.com".equals(android.net.Uri.parse(address.getText().toString()).getHost())
+                    && findEditableOnGlasses() != null;
+        });
+    }
+
     private void checkInputScenarios() throws Exception {
         launchFromGrid("XR Alpha");
         checkPhoneTextInput("native", null, "ABCD");
         shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd desk");
         await("drawer after the native editor", this::drawerVisible);
-        selectAppPage("VR 浏览器");
-        click(glasses, "VR 浏览器");
+        launchBrowserFromGrid();
+        openAddressForInputCheck(BUNDLED_HOME);
         awaitNode(glasses, "XR Desk WebXR test");
 
-        checkPhoneTextInput("address", "输入网址", "https://xrdesk.local/index.html");
+        checkPhoneTextInput("address", "输入网址", BUNDLED_HOME);
         openAddressForInputCheck("https://xrdesk.local/details.html");
         awaitNode(glasses, "Browser navigation test");
         checkPhoneTextInput("local-page", null, "ABCD");

@@ -22,7 +22,9 @@ device() {
 }
 
 BROWSER_ONLY="${XRDESK_BROWSER_ONLY:-false}"
-if [[ "${XRDESK_IMU_CHECKS:-false}" == true ]]; then BROWSER_ONLY=true; fi
+if [[ "${XRDESK_IMU_CHECKS:-false}" == true || "${XRDESK_BROWSER_DEFAULTS:-false}" == true ]]; then
+    BROWSER_ONLY=true
+fi
 
 bash "$PROJECT/build.sh"
 OUT="$PROJECT/build/emulator-tests"
@@ -112,6 +114,7 @@ elif [[ "$BROWSER_ONLY" == true ]]; then
 fi
 add_secondary
 device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPUT_ONLY:-false}" \
+    -e browserDefaults "${XRDESK_BROWSER_DEFAULTS:-false}" \
     -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
     -e imuChecks "${XRDESK_IMU_CHECKS:-false}" \
     -e browserOnly "$BROWSER_ONLY" \

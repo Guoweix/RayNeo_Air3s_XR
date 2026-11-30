@@ -1,5 +1,9 @@
 'use strict';
 
+const desktopUA = navigator.userAgent;
+console.log((!desktopUA.includes('Android') && desktopUA.includes('X11; Linux x86_64')
+    ? 'PASS desktop navigator.userAgent: ' : 'FAIL desktop navigator.userAgent: ') + desktopUA);
+
 const main = document.querySelector('main');
 const status = document.querySelector('#status');
 const enter = document.querySelector('#enter');

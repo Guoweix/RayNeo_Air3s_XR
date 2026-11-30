@@ -126,6 +126,8 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 
 外部 HTTPS 网页以双眼平面预览显示。内置 WebXR 场景和 360° 基准继续使用自己的双目渲染和头部姿态。模拟器可用 `XRDESK_IMU_CHECKS=true bash tests/emulator.sh` 检查前进、后退和回正。
 
+浏览器首次打开 Google，工具栏的「首页」回到 Google，「刷新」重新加载当前页。内置 WebXR 入口仍可通过地址栏打开 `https://xrdesk.local/`。浏览器默认使用桌面 UA，可用 `XRDESK_BROWSER_DEFAULTS=true bash tests/emulator.sh` 验证 Google 首页、页面内的 UA 断言和刷新。
+
 ```bash
 XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
 XRDESK_BROWSER_ONLY=true XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh
