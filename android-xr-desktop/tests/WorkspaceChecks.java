@@ -126,8 +126,7 @@ public final class WorkspaceChecks extends Instrumentation {
             int phoneAlpha = launchPhoneAlpha();
             require(alpha != phoneAlpha, "Main display reused the XR task");
             require(taskOnDisplay(alpha, glasses), "XR Alpha moved away from the glasses");
-            click(glasses, "Enter detail");
-            awaitNode(glasses, "Detail XR Alpha");
+            enterFixtureDetail("XR Alpha");
 
             Rect seek = awaitNode(glasses, "XR progress");
             drag(seek.left + seek.width() / 4, seek.centerY(), 155, 0);
@@ -150,8 +149,7 @@ public final class WorkspaceChecks extends Instrumentation {
                     findNode(glasses, "Home XR Alpha") != null
                     && findNode(glasses, "Detail XR Alpha") == null);
             automation.waitForIdle(350, 4000);
-            click(glasses, "Enter detail");
-            awaitNode(glasses, "Detail XR Alpha");
+            enterFixtureDetail("XR Alpha");
             passed("two-finger app scroll and back");
 
             swipe(3, 0, -205);
@@ -163,14 +161,12 @@ public final class WorkspaceChecks extends Instrumentation {
             await("drawer reopened", this::drawerVisible);
             launchFromGrid("XR Bravo");
             int bravo = activeTask("bravo");
-            click(glasses, "Enter detail");
-            awaitNode(glasses, "Detail XR Bravo");
+            enterFixtureDetail("XR Bravo");
             swipe(3, 0, -205);
             await("drawer before third app", this::drawerVisible);
             launchFromGrid("XR Charlie");
             int charlie = activeTask("charlie");
-            click(glasses, "Enter detail");
-            awaitNode(glasses, "Detail XR Charlie");
+            enterFixtureDetail("XR Charlie");
             swipe(3, 0, -205);
             await("drawer with three cards", this::drawerVisible);
             requireOrder("alpha", "bravo", "charlie");
@@ -764,6 +760,20 @@ public final class WorkspaceChecks extends Instrumentation {
         await("app launch " + label, () -> !drawerVisible()
                 && (findNode(glasses, "Home " + label) != null
                 || findNode(glasses, "Detail " + label) != null));
+    }
+
+    private void enterFixtureDetail(String app) throws Exception {
+        String detail = "Detail " + app;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            // Re-read the control after the OS has settled the newly launched task's bounds.
+            if (findNode(glasses, "Enter detail") != null) click(glasses, "Enter detail");
+            long deadline = SystemClock.uptimeMillis() + 1800;
+            do {
+                if (findNode(glasses, detail) != null) return;
+                SystemClock.sleep(100);
+            } while (SystemClock.uptimeMillis() < deadline);
+        }
+        throw new AssertionError("Did not open " + detail);
     }
 
     private void selectAppPage(String label) throws Exception {
