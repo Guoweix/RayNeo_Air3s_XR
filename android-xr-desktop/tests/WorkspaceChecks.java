@@ -482,6 +482,10 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkBrowserFeature() throws Exception {
+        if ("tabs".equals(browserFeature)) {
+            checkTabs();
+            return;
+        }
         require("history".equals(browserFeature), "Unknown browser feature " + browserFeature);
         launchBrowserFromGrid();
         String details = "https://xrdesk.local/details.html";
@@ -512,6 +516,47 @@ public final class WorkspaceChecks extends Instrumentation {
                     "Cleared history still contains the test visits");
             passed("history restored after restarting XR Desk and can be cleared");
         }
+    }
+
+    private void checkTabs() throws Exception {
+        launchBrowserFromGrid();
+        String details = "https://xrdesk.local/details.html";
+        openAddressForInputCheck(details);
+        awaitNode(glasses, "Browser navigation test");
+        selectEditingField(this::findEditableOnGlasses, "first tab input");
+        shell("input -d " + glasses + " keycombination 113 29");
+        shell("input -d " + glasses + " text FirstTab");
+        awaitNode(glasses, "FirstTab");
+        click(glasses, "新建标签");
+        awaitSelectedTab(2);
+        openAddressForInputCheck(BUNDLED_HOME);
+        awaitNode(glasses, "XR Desk WebXR test");
+        click(glasses, "切换标签 1");
+        awaitSelectedTab(1);
+        awaitNode(glasses, details);
+        awaitNode(glasses, "FirstTab");
+        click(glasses, "切换标签 2");
+        awaitSelectedTab(2);
+        awaitNode(glasses, BUNDLED_HOME);
+        click(glasses, "新建标签");
+        awaitSelectedTab(3);
+        await("third tab disables new tab", () -> !findNode(glasses, "新建标签").isEnabled());
+        captureBrowserFeature("tabs");
+        click(glasses, "关闭标签 3");
+        awaitSelectedTab(2);
+        awaitNode(glasses, BUNDLED_HOME);
+        click(glasses, "关闭标签 1");
+        awaitSelectedTab(1);
+        awaitNode(glasses, BUNDLED_HOME);
+        require(findNode(glasses, "切换标签 2") == null, "Closed tab is still in the strip");
+        passed("create up to three tabs, retain the original page and field state, and close tabs");
+    }
+
+    private void awaitSelectedTab(int number) throws Exception {
+        await("selected tab " + number, () -> {
+            AccessibilityNodeInfo item = findNode(glasses, "切换标签 " + number);
+            return item != null && item.isSelected();
+        });
     }
 
     private void captureBrowserFeature(String name) throws Exception {

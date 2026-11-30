@@ -59,35 +59,49 @@ public final class BrowserActivity extends Activity {
     private static final String VIDEO = "https://cdn.aframe.io/360-video-boilerplate/video/city.mp4";
     private static final String TEST_PAGE = ORIGIN + "/index.html";
     private static final String HOME = "https://www.google.com/";
+    private static final int TAB_LIMIT = 3;
     private static final String BOOKMARKS_KEY = "bookmarks";
     private static final String RECENT_VISITS_KEY = "recentVisits";
     private static final int RECENT_VISIT_LIMIT = 50;
     private static final Pattern CHROME_VERSION = Pattern.compile("\\bChrome/([0-9.]+)");
     private final Handler ui = new Handler();
-    private final ArrayList<String> history = new ArrayList<>();
     private final ArrayList<String> recentVisits = new ArrayList<>();
     private final ArrayList<LinearLayout> toolbars = new ArrayList<>();
     private final ArrayList<Button> bookmarkButtons = new ArrayList<>();
     private final ArrayList<LinearLayout> bookmarkBars = new ArrayList<>();
     private final ArrayList<HorizontalScrollView> bookmarkScrolls = new ArrayList<>();
     private final LinkedHashMap<String, String> bookmarks = new LinkedHashMap<>();
-    private int historyIndex = -1;
-    private boolean restoringHistory;
     private boolean resumed;
     private boolean stereo;
     private EditText addressField;
     private EditText rightAddress;
-    private WebView web;
-    private WebView external;
-    private View externalContainer;
-    private WebView active;
     private FrameLayout contents;
     private LinearLayout bookmarkRow;
+    private LinearLayout tabRow;
+    private final ArrayList<BrowserTab> tabs = new ArrayList<>();
+    private final ArrayList<LinearLayout> tabBars = new ArrayList<>();
+    private BrowserTab tab;
+
+    private final class BrowserTab {
+        final FrameLayout page = new FrameLayout(BrowserActivity.this);
+        final ArrayList<String> history = new ArrayList<>();
+        int historyIndex = -1;
+        boolean restoringHistory;
+        WebView web;
+        WebView external;
+        View externalContainer;
+        WebView active;
+        ImageView mirror;
+        Bitmap visibleCopy;
+        Bitmap nextCopy;
+        boolean copying;
+        boolean destroyed;
+
+        String address() {
+            return historyIndex >= 0 ? history.get(historyIndex) : HOME;
+        }
+    }
     private LinearLayout historyPanel;
-    private ImageView mirror;
-    private Bitmap visibleCopy;
-    private Bitmap nextCopy;
-    private boolean copying;
     private final Runnable copyRightEye = new Runnable() {
         @Override
         public void run() {
@@ -112,6 +126,16 @@ public final class BrowserActivity extends Activity {
         LinearLayout toolbar = new LinearLayout(this);
         for (int eye = 0; eye < (stereo ? 2 : 1); eye++) addToolbar(toolbar, eye == 0);
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(56)));
+        tabRow = new LinearLayout(this);
+        for (int eye = 0; eye < toolbars.size(); eye++) {
+            LinearLayout bar = new LinearLayout(this);
+            bar.setPadding(dp(6), dp(3), dp(6), dp(3));
+            bar.setBackgroundColor(0xff17283e);
+            if (eye != 0) bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            tabRow.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
+            tabBars.add(bar);
+        }
+        root.addView(tabRow, new LinearLayout.LayoutParams(-1, dp(42)));
         bookmarkRow = new LinearLayout(this);
         for (int eye = 0; eye < toolbars.size(); eye++) addBookmarkBar(eye == 0);
         root.addView(bookmarkRow, new LinearLayout.LayoutParams(-1, dp(44)));
@@ -132,24 +156,28 @@ public final class BrowserActivity extends Activity {
             }
         });
         imu = new UsbImuPoseSource(this);
-        web = new WebView(this);
-        contents.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        active = web;
-        useDesktopUserAgent(web);
-        web.addJavascriptInterface(HeadPoseBridge.INSTANCE, "xrDeskPose");
-        web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
-        web.getSettings().setAllowFileAccess(false);
-        web.getSettings().setAllowContentAccess(false);
-        web.setWebViewClient(new WebViewClient() {
+        openNewTab(HOME);
+    }
+
+    private void createBundledView(BrowserTab owner) {
+        owner.web = new WebView(this);
+        owner.page.addView(owner.web, new FrameLayout.LayoutParams(-1, -1));
+        owner.active = owner.web;
+        useDesktopUserAgent(owner.web);
+        owner.web.addJavascriptInterface(HeadPoseBridge.INSTANCE, "xrDeskPose");
+        owner.web.getSettings().setJavaScriptEnabled(true);
+        owner.web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        owner.web.getSettings().setAllowFileAccess(false);
+        owner.web.getSettings().setAllowContentAccess(false);
+        owner.web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap icon) {
-                if (view == active) controls.browserInputInvalidated(BrowserActivity.this);
+                if (owner == tab && view == owner.active) controls.browserInputInvalidated(BrowserActivity.this);
             }
 
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
-                recordVisit(view, url, reload);
+                recordVisit(owner, view, url, reload);
             }
 
             @Override
@@ -188,15 +216,102 @@ public final class BrowserActivity extends Activity {
                         Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
             }
         });
-        web.setWebChromeClient(new WebChromeClient() {
+        owner.web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onReceivedTitle(WebView view, String title) {
+                if (!owner.destroyed && owner.active == view) renderTabs();
+            }
+
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
                 Log.i(TAG, message.message());
                 return true;
             }
         });
+    }
+
+    private boolean openNewTab(String url) {
+        if (tabs.size() == TAB_LIMIT) return false;
+        BrowserTab item = new BrowserTab();
+        createBundledView(item);
+        tabs.add(item);
+        contents.addView(item.page, new FrameLayout.LayoutParams(-1, -1));
+        selectTab(item);
+        openPageInBrowser(url, false);
+        return true;
+    }
+
+    private void selectTab(BrowserTab selected) {
+        if (selected == tab) return;
+        closeHistoryPanel();
+        controls.browserInputInvalidated(this);
+        if (tab != null) {
+            if (tab.active == tab.web) tab.web.evaluateJavascript("window.xrDeskEndSession?.()", null);
+            tab.active.onPause();
+            tab.page.setVisibility(View.GONE);
+        }
+        tab = selected;
+        tab.page.setVisibility(View.VISIBLE);
+        addressField.clearFocus();
+        tab.active.requestFocus();
+        if (resumed) tab.active.onResume();
         updateToolbar();
-        openPageInBrowser(HOME, false);
+        renderTabs();
+        ui.removeCallbacks(copyRightEye);
+        ui.post(copyRightEye);
+    }
+
+    private void closeTab(BrowserTab item) {
+        if (tabs.size() == 1) return;
+        int index = tabs.indexOf(item);
+        if (index < 0) return;
+        tabs.remove(index);
+        if (item == tab) selectTab(tabs.get(Math.min(index, tabs.size() - 1)));
+        destroyTab(item);
+        renderTabs();
+    }
+
+    private void destroyTab(BrowserTab item) {
+        item.destroyed = true;
+        if (item.page.getParent() == contents) contents.removeView(item.page);
+        item.page.removeAllViews();
+        item.web.destroy();
+        if (item.external != null) {
+            if (item.external.getParent() instanceof ViewGroup) {
+                ((ViewGroup) item.external.getParent()).removeView(item.external);
+            }
+            item.external.destroy();
+        }
+    }
+
+    private void renderTabs() {
+        for (int eye = 0; eye < tabBars.size(); eye++) {
+            LinearLayout bar = tabBars.get(eye);
+            bar.removeAllViews();
+            boolean interactive = eye == 0;
+            for (int index = 0; index < tabs.size(); index++) {
+                BrowserTab item = tabs.get(index);
+                int number = index + 1;
+                String title = item.active.getTitle();
+                if (TextUtils.isEmpty(title)) title = Uri.parse(item.address()).getHost();
+                Button entry = addButton(bar, title == null ? "标签 " + number : title,
+                        "切换标签 " + number, interactive, new Runnable() {
+                            @Override public void run() { selectTab(item); }
+                        }, dp(160));
+                entry.setSelected(item == tab);
+                if (item == tab) entry.setBackground(toolbarSurface(0xff315874, 0xff88dad0));
+                Button close = addButton(bar, "×", "关闭标签 " + number, interactive, new Runnable() {
+                    @Override public void run() { closeTab(item); }
+                }, dp(40));
+                close.setEnabled(tabs.size() > 1);
+                close.setAlpha(tabs.size() > 1 ? 1f : 0.45f);
+            }
+            Button add = addButton(bar, "+", "新建标签", interactive, new Runnable() {
+                @Override public void run() { openNewTab(HOME); }
+            }, dp(44));
+            add.setEnabled(tabs.size() < TAB_LIMIT);
+            add.setAlpha(tabs.size() < TAB_LIMIT ? 1f : 0.45f);
+        }
     }
 
     private void addToolbar(LinearLayout container, boolean interactive) {
@@ -212,7 +327,7 @@ public final class BrowserActivity extends Activity {
             @Override public void run() { openAddress(HOME); }
         }, dp(64));
         addButton(bar, "刷新", "刷新", interactive, new Runnable() {
-            @Override public void run() { active.reload(); }
+            @Override public void run() { tab.active.reload(); }
         }, dp(64));
         bookmarkButtons.add(addButton(bar, "☆", "收藏当前页", interactive, new Runnable() {
             @Override public void run() { toggleBookmark(); }
@@ -278,7 +393,7 @@ public final class BrowserActivity extends Activity {
         if (!enter || event.getAction() == android.view.KeyEvent.ACTION_UP) {
             if (openAddress(addressField.getText().toString())) {
                 addressField.clearFocus();
-                active.requestFocus();
+                tab.active.requestFocus();
                 updateToolbar();
             } else addressField.setError("请输入有效的 HTTPS 网址");
         }
@@ -406,7 +521,7 @@ public final class BrowserActivity extends Activity {
     private void toggleBookmark() {
         String url = currentAddress();
         if (bookmarks.remove(url) == null) {
-            String title = active.getTitle();
+            String title = tab.active.getTitle();
             bookmarks.put(url, TextUtils.isEmpty(title) ? url : title);
         }
         saveBookmarks();
@@ -544,15 +659,15 @@ public final class BrowserActivity extends Activity {
     }
 
     String currentAddress() {
-        return historyIndex >= 0 ? history.get(historyIndex) : HOME;
+        return tab.address();
     }
 
     private void updateToolbar() {
         for (LinearLayout bar : toolbars) {
-            bar.getChildAt(0).setEnabled(historyIndex > 0);
-            bar.getChildAt(1).setEnabled(historyIndex + 1 < history.size());
-            bar.getChildAt(0).setAlpha(historyIndex > 0 ? 1f : 0.45f);
-            bar.getChildAt(1).setAlpha(historyIndex + 1 < history.size() ? 1f : 0.45f);
+            bar.getChildAt(0).setEnabled(tab.historyIndex > 0);
+            bar.getChildAt(1).setEnabled(tab.historyIndex + 1 < tab.history.size());
+            bar.getChildAt(0).setAlpha(tab.historyIndex > 0 ? 1f : 0.45f);
+            bar.getChildAt(1).setAlpha(tab.historyIndex + 1 < tab.history.size() ? 1f : 0.45f);
             EditText address = (EditText) bar.getChildAt(2);
             if (!addressHasFocus() && !TextUtils.equals(address.getText(), currentAddress())) {
                 address.setText(currentAddress());
@@ -574,34 +689,35 @@ public final class BrowserActivity extends Activity {
         if (!url.contains("://")) url = "https://" + url;
         if (ORIGIN.equals(url) || (ORIGIN + "/").equals(url)) url = TEST_PAGE;
         if (!isHttps(url) || isDestroyed() || isFinishing()) return false;
-        restoringHistory = false;
+        tab.restoringHistory = false;
         openPageInBrowser(url, false);
         return true;
     }
 
-    private void recordVisit(WebView view, String url, boolean reload) {
-        if (view != active || url == null || !isHttps(url)) return;
+    private void recordVisit(BrowserTab owner, WebView view, String url, boolean reload) {
+        if (owner.destroyed || view != owner.active || url == null || !isHttps(url)) return;
         rememberVisit(url);
-        if (!url.equals(currentAddress())) controls.browserInputInvalidated(this);
-        if (restoringHistory && historyIndex >= 0) {
-            history.set(historyIndex, url);
-            restoringHistory = false;
-        } else if (historyIndex < 0 || !url.equals(currentAddress())) {
-            if (reload && historyIndex >= 0) history.set(historyIndex, url);
+        if (owner == tab && !url.equals(owner.address())) controls.browserInputInvalidated(this);
+        if (owner.restoringHistory && owner.historyIndex >= 0) {
+            owner.history.set(owner.historyIndex, url);
+            owner.restoringHistory = false;
+        } else if (owner.historyIndex < 0 || !url.equals(owner.address())) {
+            if (reload && owner.historyIndex >= 0) owner.history.set(owner.historyIndex, url);
             else {
-                history.subList(historyIndex + 1, history.size()).clear();
-                history.add(url);
-                historyIndex++;
+                owner.history.subList(owner.historyIndex + 1, owner.history.size()).clear();
+                owner.history.add(url);
+                owner.historyIndex++;
             }
         }
-        updateToolbar();
+        if (owner == tab) updateToolbar();
+        renderTabs();
     }
 
     private void navigateHistory(int direction) {
-        int next = historyIndex + direction;
-        if (next < 0 || next >= history.size()) return;
-        historyIndex = next;
-        restoringHistory = true;
+        int next = tab.historyIndex + direction;
+        if (next < 0 || next >= tab.history.size()) return;
+        tab.historyIndex = next;
+        tab.restoringHistory = true;
         openPageInBrowser(currentAddress(), true);
         updateToolbar();
     }
@@ -609,17 +725,17 @@ public final class BrowserActivity extends Activity {
     private void openPageInBrowser(String url, boolean fromHistory) {
         closeHistoryPanel();
         controls.browserInputInvalidated(this);
-        WebView destination = isPage(url) ? web : externalView();
-        WebView previous = active;
-        if (previous == web) web.evaluateJavascript("window.xrDeskEndSession?.()", null);
+        WebView destination = isPage(url) ? tab.web : externalView(tab);
+        WebView previous = tab.active;
+        if (previous == tab.web) tab.web.evaluateJavascript("window.xrDeskEndSession?.()", null);
         if (previous != destination) {
             previous.onPause();
-            (previous == web ? web : externalContainer).setVisibility(View.GONE);
-            active = destination;
-            (active == web ? web : externalContainer).setVisibility(View.VISIBLE);
-            if (resumed) active.onResume();
-            if (mirror != null) {
-                mirror.setImageDrawable(null);
+            (previous == tab.web ? tab.web : tab.externalContainer).setVisibility(View.GONE);
+            tab.active = destination;
+            (tab.active == tab.web ? tab.web : tab.externalContainer).setVisibility(View.VISIBLE);
+            if (resumed) tab.active.onResume();
+            if (tab.mirror != null) {
+                tab.mirror.setImageDrawable(null);
                 ui.removeCallbacks(copyRightEye);
                 ui.post(copyRightEye);
             }
@@ -627,7 +743,7 @@ public final class BrowserActivity extends Activity {
 
         if (fromHistory) {
             if (url.equals(destination.getUrl())) {
-                restoringHistory = false;
+                tab.restoringHistory = false;
                 return;
             }
             WebBackForwardList nativeHistory = destination.copyBackForwardList();
@@ -644,18 +760,18 @@ public final class BrowserActivity extends Activity {
         destination.loadUrl(url);
     }
 
-    private WebView externalView() {
-        if (external != null) return external;
+    private WebView externalView(BrowserTab owner) {
+        if (owner.external != null) return owner.external;
         // The public web runs in a WebView that has no XR Desk JavaScript interfaces.
-        external = new WebView(this);
-        useDesktopUserAgent(external);
-        external.getSettings().setUseWideViewPort(true);
-        external.getSettings().setLoadWithOverviewMode(true);
-        external.getSettings().setJavaScriptEnabled(true);
-        external.getSettings().setDomStorageEnabled(true);
-        external.getSettings().setAllowFileAccess(false);
-        external.getSettings().setAllowContentAccess(false);
-        external.setWebViewClient(new WebViewClient() {
+        owner.external = new WebView(this);
+        useDesktopUserAgent(owner.external);
+        owner.external.getSettings().setUseWideViewPort(true);
+        owner.external.getSettings().setLoadWithOverviewMode(true);
+        owner.external.getSettings().setJavaScriptEnabled(true);
+        owner.external.getSettings().setDomStorageEnabled(true);
+        owner.external.getSettings().setAllowFileAccess(false);
+        owner.external.getSettings().setAllowContentAccess(false);
+        owner.external.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !isHttps(request.getUrl().toString());
@@ -663,28 +779,34 @@ public final class BrowserActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap icon) {
-                if (view == active) controls.browserInputInvalidated(BrowserActivity.this);
+                if (owner == tab && view == owner.active) controls.browserInputInvalidated(BrowserActivity.this);
             }
 
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
-                recordVisit(view, url, reload);
+                recordVisit(owner, view, url, reload);
+            }
+        });
+        owner.external.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onReceivedTitle(WebView view, String title) {
+                if (!owner.destroyed && owner.active == view) renderTabs();
             }
         });
         if (stereo) {
             LinearLayout eyes = new LinearLayout(this);
-            eyes.addView(external, new LinearLayout.LayoutParams(0, -1, 1));
-            mirror = new ImageView(this);
-            mirror.setScaleType(ImageView.ScaleType.FIT_XY);
-            mirror.setBackgroundColor(0xff122034);
-            mirror.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            eyes.addView(mirror, new LinearLayout.LayoutParams(0, -1, 1));
-            externalContainer = eyes;
+            eyes.addView(owner.external, new LinearLayout.LayoutParams(0, -1, 1));
+            owner.mirror = new ImageView(this);
+            owner.mirror.setScaleType(ImageView.ScaleType.FIT_XY);
+            owner.mirror.setBackgroundColor(0xff122034);
+            owner.mirror.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            eyes.addView(owner.mirror, new LinearLayout.LayoutParams(0, -1, 1));
+            owner.externalContainer = eyes;
         } else {
-            externalContainer = external;
+            owner.externalContainer = owner.external;
         }
-        contents.addView(externalContainer, new FrameLayout.LayoutParams(-1, -1));
-        return external;
+        owner.page.addView(owner.externalContainer, new FrameLayout.LayoutParams(-1, -1));
+        return owner.external;
     }
 
     private static void useDesktopUserAgent(WebView view) {
@@ -695,7 +817,7 @@ public final class BrowserActivity extends Activity {
     }
 
     void findWebTextField(float x, float y, java.util.function.Consumer<WebTextField> result) {
-        WebView view = active;
+        WebView view = tab == null ? null : tab.active;
         Rect bounds = new Rect();
         if (view == null || !resumed || !view.getGlobalVisibleRect(bounds)
                 || !bounds.contains((int) x, (int) y)) {
@@ -723,7 +845,7 @@ public final class BrowserActivity extends Activity {
         view.evaluateJavascript(script, new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String found) {
-                if (view != active || !TextUtils.equals(url, view.getUrl())) return;
+                if (tab == null || view != tab.active || !TextUtils.equals(url, view.getUrl())) return;
                 result.accept("true".equals(found) ? new WebTextField(view, url, token) : null);
             }
         });
@@ -741,7 +863,8 @@ public final class BrowserActivity extends Activity {
         }
 
         private boolean isCurrentPage() {
-            return active == view && resumed && TextUtils.equals(url, view.getUrl()) && !isFinishing();
+            return tab != null && tab.active == view && resumed
+                    && TextUtils.equals(url, view.getUrl()) && !isFinishing();
         }
 
         void checkFocus(ValueCallback<String> result) {
@@ -756,37 +879,39 @@ public final class BrowserActivity extends Activity {
     }
 
     private void updateRightEye() {
-        if (!resumed || mirror == null || active != external || isFinishing()) return;
-        int width = external.getWidth();
-        int height = external.getHeight();
-        if (copying || width == 0 || height == 0) {
+        BrowserTab owner = tab;
+        if (owner == null || !resumed || owner.mirror == null || owner.active != owner.external || isFinishing()) return;
+        int width = owner.external.getWidth();
+        int height = owner.external.getHeight();
+        if (owner.copying || width == 0 || height == 0) {
             ui.postDelayed(copyRightEye, 50);
             return;
         }
-        if (nextCopy == null || nextCopy.getWidth() != width || nextCopy.getHeight() != height) {
-            nextCopy = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        if (owner.nextCopy == null || owner.nextCopy.getWidth() != width || owner.nextCopy.getHeight() != height) {
+            owner.nextCopy = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         }
-        Bitmap target = nextCopy;
+        Bitmap target = owner.nextCopy;
         int[] position = new int[2];
-        external.getLocationInWindow(position);
+        owner.external.getLocationInWindow(position);
         Rect rect = new Rect(position[0], position[1], position[0] + width, position[1] + height);
-        copying = true;
+        owner.copying = true;
         try {
             PixelCopy.request(getWindow(), rect, target, new PixelCopy.OnPixelCopyFinishedListener() {
                 @Override
                 public void onPixelCopyFinished(int result) {
-                    copying = false;
-                    if (result == PixelCopy.SUCCESS && active == external && resumed && !isFinishing()) {
-                        nextCopy = visibleCopy;
-                        visibleCopy = target;
-                        mirror.setImageBitmap(target);
+                    owner.copying = false;
+                    if (tab != owner || owner.destroyed) return;
+                    if (result == PixelCopy.SUCCESS && owner.active == owner.external && resumed && !isFinishing()) {
+                        owner.nextCopy = owner.visibleCopy;
+                        owner.visibleCopy = target;
+                        owner.mirror.setImageBitmap(target);
                     }
                     ui.removeCallbacks(copyRightEye);
                     if (resumed) ui.postDelayed(copyRightEye, 50);
                 }
             }, ui);
         } catch (IllegalArgumentException ignored) {
-            copying = false;
+            owner.copying = false;
             ui.postDelayed(copyRightEye, 50);
         }
     }
@@ -820,26 +945,31 @@ public final class BrowserActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (tab == null) {
+            super.onBackPressed();
+            return;
+        }
         if (historyPanel != null) {
             closeHistoryPanel();
             return;
         }
-        if (active == external) {
+        if (tab.active == tab.external) {
             backOrDesk();
             return;
         }
-        if (web == null) return;
-        web.evaluateJavascript("Boolean(window.xrDeskEndSession?.())", new ValueCallback<String>() {
+        if (tab == null) return;
+        BrowserTab owner = tab;
+        owner.web.evaluateJavascript("Boolean(window.xrDeskEndSession?.())", new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String handled) {
-                if (isFinishing() || isDestroyed() || "true".equals(handled)) return;
+                if (tab != owner || isFinishing() || isDestroyed() || "true".equals(handled)) return;
                 backOrDesk();
             }
         });
     }
 
     private void backOrDesk() {
-        if (historyIndex > 0) navigateHistory(-1);
+        if (tab.historyIndex > 0) navigateHistory(-1);
         else controls.leaveVrBrowser();
     }
 
@@ -864,9 +994,9 @@ public final class BrowserActivity extends Activity {
     protected void onPause() {
         resumed = false;
         ui.removeCallbacks(copyRightEye);
-        if (active != null) {
-            if (active == web) web.evaluateJavascript("window.xrDeskEndSession?.()", null);
-            active.onPause();
+        if (tab != null && tab.active != null) {
+            if (tab.active == tab.web) tab.web.evaluateJavascript("window.xrDeskEndSession?.()", null);
+            tab.active.onPause();
         }
         super.onPause();
     }
@@ -874,30 +1004,23 @@ public final class BrowserActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (web == null) return;
+        if (tab == null) return;
         if (getDisplay() == null || getDisplay().getDisplayId() == android.view.Display.DEFAULT_DISPLAY) {
             finishAndRemoveTask();
             return;
         }
         resumed = true;
-        active.onResume();
+        tab.active.onResume();
         ui.post(copyRightEye);
     }
 
     @Override
     protected void onDestroy() {
         ui.removeCallbacks(copyRightEye);
-        if (contents != null) {
-            if (web != null) {
-                ((ViewGroup) web.getParent()).removeView(web);
-                web.destroy();
-            }
-            if (external != null) {
-                ((ViewGroup) external.getParent()).removeView(external);
-                external.destroy();
-            }
-            setContentView(new FrameLayout(this));
-        }
+        for (BrowserTab item : tabs) destroyTab(item);
+        tabs.clear();
+        tab = null;
+        if (contents != null) setContentView(new FrameLayout(this));
         if (controls != null) controls.browserDestroyed(this);
         super.onDestroy();
     }

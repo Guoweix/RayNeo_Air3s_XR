@@ -132,6 +132,8 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 
 点「历史」可打开最近访问的 50 个网址。记录保存在本机，点条目打开页面，点「清空」删除列表。用 `XRDESK_BROWSER_FEATURE=history bash tests/emulator.sh` 验证顺序、重启恢复、跳转和清空，副屏截图为 `build/emulator-tests/browser-history.png`。
 
+用标签栏的「+」新建标签，点标题切换，点「×」关闭。最多同时打开三个标签，各自保留页面和前进／后退状态。用 `XRDESK_BROWSER_FEATURE=tabs bash tests/emulator.sh` 验证，截图为 `build/emulator-tests/browser-tabs.png`。
+
 ```bash
 XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
 XRDESK_BROWSER_ONLY=true XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh
