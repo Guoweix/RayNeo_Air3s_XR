@@ -70,6 +70,7 @@ public class MainActivity extends Activity {
     private boolean deskRequested;
     private int targetDisplayId = -1;
     private boolean browserRequested;
+    private String pendingBrowserUrl;
     private boolean originalStereo;
     private boolean switchingMode;
     private boolean stopAfterSwitch;
@@ -235,6 +236,16 @@ public class MainActivity extends Activity {
                     intent.getIntExtra("x", (int) cursorX),
                     intent.getIntExtra("y", (int) cursorY));
             else if ("launch".equals(cmd)) launchApp(intent.getStringExtra("pkg"));
+            else if ("browse".equals(cmd)) {
+                String url = intent.getStringExtra("url");
+                if (url != null) {
+                    if (browser != null) browser.openAddress(url);
+                    else {
+                        pendingBrowserUrl = url;
+                        openVrBrowser();
+                    }
+                }
+            }
         }
     };
 
@@ -1552,6 +1563,10 @@ public class MainActivity extends Activity {
         Intent entry = new Intent(this, BrowserActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
         entry.putExtra(BrowserActivity.EXTRA_STEREO, browserStereo);
+        if (pendingBrowserUrl != null) {
+            entry.putExtra(BrowserActivity.EXTRA_URL, pendingBrowserUrl);
+            pendingBrowserUrl = null;
+        }
         android.app.ActivityOptions options = android.app.ActivityOptions.makeBasic();
         options.setLaunchDisplayId(targetDisplayId);
         try {

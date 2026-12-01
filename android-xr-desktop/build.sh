@@ -38,8 +38,11 @@ fetch_dependency conscrypt.aar \
 fetch_dependency bcprov.jar \
     https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk15to18/1.81/bcprov-jdk15to18-1.81.jar \
     0ef9c4d9536719aaa1c92a7c694d87981fa9d4d64dd9479cc322a08aebbc651e
+fetch_dependency webkit.aar \
+    https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.12.1/webkit-1.12.1.aar \
+    18a0a51ad129e0c8563f031d46c8a7e61169f56ae84e562a0d75686941262111
 
-for dependency in libadb spake conscrypt; do
+for dependency in libadb spake conscrypt webkit; do
     unzip -p "$PROJ/.deps/$dependency.aar" classes.jar > "$OUT/deps/$dependency.jar"
 done
 for dependency in spake conscrypt; do

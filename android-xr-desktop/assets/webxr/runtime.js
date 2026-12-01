@@ -7,6 +7,18 @@
     const unsupported = () => new DOMException('Unsupported XR configuration', 'NotSupportedError');
     let activeSession;
 
+    // WebXR makes a context XR-compatible before creating a layer. This runtime
+    // renders through a normal canvas, so the promise can resolve immediately.
+    const makeCompatible = function() { return Promise.resolve(); };
+    if (typeof WebGL2RenderingContext !== 'undefined'
+            && !WebGL2RenderingContext.prototype.makeXRCompatible) {
+        WebGL2RenderingContext.prototype.makeXRCompatible = makeCompatible;
+    }
+    if (typeof WebGLRenderingContext !== 'undefined'
+            && !WebGLRenderingContext.prototype.makeXRCompatible) {
+        WebGLRenderingContext.prototype.makeXRCompatible = makeCompatible;
+    }
+
     const identity = { w: 1, x: 0, y: 0, z: 0 };
 
     function sampleOrientation(time) {
@@ -38,11 +50,22 @@
             1080 / 960, 0, 0, 0, 0, 1, 0, 0, 0, 0, (far + near) / (near - far), -1,
             0, 0, 2 * far * near / (near - far), 0
         ]);
-        return { eye, projectionMatrix, transform: { matrix, inverse: { matrix: inverse } } };
+        const position = { x: xx * offset, y: yx * offset, z: zx * offset, w: 1 };
+        return { eye, projectionMatrix, transform: {
+            matrix,
+            inverse: {
+                matrix: inverse,
+                position: { x: -offset, y: 0, z: 0, w: 1 },
+                orientation: { x: -x, y: -y, z: -z, w }
+            },
+            position,
+            orientation: { x, y, z, w }
+        } };
     }
 
     class XRWebGLLayer {
         constructor(session, gl, options = {}) {
+            console.log('XR Desk layer context', gl.constructor && gl.constructor.name);
             if (session !== activeSession || !(gl instanceof WebGL2RenderingContext)) throw unsupported();
             this.session = session;
             this.gl = gl;
@@ -50,16 +73,41 @@
             const scale = Number.isFinite(requested) ? Math.max(0.25, Math.min(1, requested)) : 1;
             this.framebufferWidth = 2 * Math.round(960 * scale);
             this.framebufferHeight = Math.round(1080 * scale);
+            this.canvas = gl.canvas;
+            this.previousStyle = window.xrDeskDisplay ? {
+                position: this.canvas.style.position, left: this.canvas.style.left,
+                top: this.canvas.style.top, width: this.canvas.style.width,
+                height: this.canvas.style.height, zIndex: this.canvas.style.zIndex,
+                display: this.canvas.style.display, pointerEvents: this.canvas.style.pointerEvents,
+                backgroundColor: this.canvas.style.backgroundColor
+            } : null;
+            this.previousParent = null;
+            this.previousNext = null;
+            if (this.previousStyle) {
+                // Some WebXR pages keep their drawing canvas off-screen and rely on the
+                // headset compositor. Move it into the document so the SBS copy is visible.
+                this.previousParent = this.canvas.parentNode;
+                this.previousNext = this.canvas.nextSibling;
+                (document.body || document.documentElement).appendChild(this.canvas);
+            }
             this.previousSize = [gl.canvas.width, gl.canvas.height];
             gl.canvas.width = this.framebufferWidth;
             gl.canvas.height = this.framebufferHeight;
+            if (this.previousStyle) {
+                Object.assign(this.canvas.style, {
+                    position: 'fixed', left: '0', top: '0', width: '100vw',
+                    height: '100vh', zIndex: '2147483647', display: 'block',
+                    pointerEvents: 'none', backgroundColor: '#000'
+                });
+            }
             const oldRead = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
             const oldDraw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
             const oldBuffer = gl.getParameter(gl.RENDERBUFFER_BINDING);
             this.framebuffer = gl.createFramebuffer();
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-            this.color = this.attach(gl.COLOR_ATTACHMENT0, gl.RGBA8);
+            this.color = this.attachColor();
             this.depth = this.attach(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT16);
+            this.presentProgram = this.createPresentProgram();
             const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, oldRead);
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, oldDraw);
@@ -80,6 +128,55 @@
             return buffer;
         }
 
+        attachColor() {
+            const gl = this.gl;
+            const texture = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.framebufferWidth,
+                this.framebufferHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
+                gl.TEXTURE_2D, texture, 0);
+            return texture;
+        }
+
+        createPresentProgram() {
+            const gl = this.gl;
+            const program = gl.createProgram();
+            const shaders = [
+                [gl.VERTEX_SHADER, `#version 300 es
+                    out vec2 uv;
+                    void main() {
+                        uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+                        gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+                    }`],
+                [gl.FRAGMENT_SHADER, `#version 300 es
+                    precision mediump float;
+                    in vec2 uv;
+                    uniform sampler2D image;
+                    out vec4 pixel;
+                    void main() { pixel = texture(image, uv); }`]
+            ];
+            for (const [type, source] of shaders) {
+                const shader = gl.createShader(type);
+                gl.shaderSource(shader, source);
+                gl.compileShader(shader);
+                if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                    throw new Error(gl.getShaderInfoLog(shader));
+                }
+                gl.attachShader(program, shader);
+                gl.deleteShader(shader);
+            }
+            gl.linkProgram(program);
+            if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+                throw new Error(gl.getProgramInfoLog(program));
+            }
+            return program;
+        }
+
         getViewport(view) {
             const width = this.framebufferWidth / 2;
             return { x: view.eye === 'left' ? 0 : width, y: 0, width, height: this.framebufferHeight };
@@ -87,26 +184,51 @@
 
         present() {
             const gl = this.gl;
-            // WebView on the secondary display composites the default framebuffer to its window.
+            // Draw the resolved XR image into the WebView's default framebuffer. A blit
+            // fails when the page's WebGL context is multisampled.
             const oldRead = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
             const oldDraw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+            const oldProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+            const oldTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+            const oldActive = gl.getParameter(gl.ACTIVE_TEXTURE);
+            const oldViewport = gl.getParameter(gl.VIEWPORT);
             const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+            const depth = gl.isEnabled(gl.DEPTH_TEST);
+            const blend = gl.isEnabled(gl.BLEND);
             gl.disable(gl.SCISSOR_TEST);
-            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.framebuffer);
+            gl.disable(gl.DEPTH_TEST);
+            gl.disable(gl.BLEND);
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-            gl.blitFramebuffer(0, 0, this.framebufferWidth, this.framebufferHeight,
-                0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+            gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+            gl.useProgram(this.presentProgram);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, this.color);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, oldRead);
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, oldDraw);
+            gl.useProgram(oldProgram);
+            gl.activeTexture(oldActive);
+            gl.bindTexture(gl.TEXTURE_2D, oldTexture);
+            gl.viewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
             if (scissor) gl.enable(gl.SCISSOR_TEST);
+            if (depth) gl.enable(gl.DEPTH_TEST);
+            if (blend) gl.enable(gl.BLEND);
         }
 
         dispose() {
             const gl = this.gl;
             gl.deleteFramebuffer(this.framebuffer);
-            gl.deleteRenderbuffer(this.color);
+            gl.deleteTexture(this.color);
+            gl.deleteProgram(this.presentProgram);
             gl.deleteRenderbuffer(this.depth);
             [gl.canvas.width, gl.canvas.height] = this.previousSize;
+            if (this.previousStyle) Object.assign(this.canvas.style, this.previousStyle);
+            if (this.previousParent) {
+                this.previousParent.insertBefore(this.canvas, this.previousNext);
+            } else if (this.canvas.parentNode) {
+                this.canvas.parentNode.removeChild(this.canvas);
+            }
         }
     }
 
@@ -115,6 +237,7 @@
             super();
             this.mode = 'immersive-vr';
             this.renderState = { baseLayer: null };
+            this.inputSources = [];
             this.layers = new Set();
             this.spaces = new Map();
             this.callbacks = new Map();
@@ -124,9 +247,11 @@
 
         async requestReferenceSpace(type) {
             if (this !== activeSession) throw new DOMException('Session ended', 'InvalidStateError');
-            if (type !== 'local' && type !== 'viewer') throw unsupported();
+            if (!['local', 'viewer', 'local-floor', 'bounded-floor'].includes(type)) {
+                throw unsupported();
+            }
             const space = new EventTarget();
-            this.spaces.set(space, type);
+            this.spaces.set(space, type === 'viewer' ? 'viewer' : 'local');
             return space;
         }
 
@@ -183,6 +308,7 @@
             this.spaces.clear();
             for (const layer of [...this.layers].reverse()) layer.dispose();
             this.layers.clear();
+            window.xrDeskDisplay?.setImmersive(false);
             this.dispatchEvent(new Event('end'));
         }
     }
@@ -192,11 +318,18 @@
             return mode === 'immersive-vr';
         },
         async requestSession(mode, options = {}) {
+            console.log('XR Desk requestSession', mode, JSON.stringify(options),
+                'activation=' + navigator.userActivation.isActive);
+            const supported = new Set(['local', 'viewer', 'local-floor', 'bounded-floor']);
             if (mode !== 'immersive-vr' || options.requiredFeatures?.some(
-                feature => feature !== 'local' && feature !== 'viewer')) throw unsupported();
+                feature => !supported.has(feature))) {
+                console.log('XR Desk unsupported required features', options.requiredFeatures);
+                throw unsupported();
+            }
             if (!navigator.userActivation.isActive) throw activationRequired();
             if (activeSession) throw new DOMException('Session already running', 'InvalidStateError');
             activeSession = new XRSession();
+            window.xrDeskDisplay?.setImmersive(true);
             return activeSession;
         }
     } });

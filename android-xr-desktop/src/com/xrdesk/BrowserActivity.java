@@ -38,6 +38,9 @@ import android.webkit.WebBackForwardList;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -57,6 +60,7 @@ import java.util.regex.Pattern;
 public final class BrowserActivity extends Activity {
     static final String LABEL = "VR 浏览器";
     static final String EXTRA_STEREO = "stereo";
+    static final String EXTRA_URL = "url";
     private static final String TAG = "XRDeskWebXR";
     private static final String ORIGIN = "https://xrdesk.local";
     private static final String VIDEO =
@@ -81,8 +85,12 @@ public final class BrowserActivity extends Activity {
     private EditText addressField;
     private EditText rightAddress;
     private FrameLayout contents;
+    private LinearLayout toolbarRow;
     private LinearLayout bookmarkRow;
     private LinearLayout tabRow;
+    private boolean externalImmersive;
+    private BrowserTab immersiveTab;
+    private String externalRuntimeSource;
     private final ArrayList<BrowserTab> tabs = new ArrayList<>();
     private final ArrayList<LinearLayout> tabBars = new ArrayList<>();
     private BrowserTab tab;
@@ -138,6 +146,7 @@ public final class BrowserActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xff122034);
         LinearLayout toolbar = new LinearLayout(this);
+        toolbarRow = toolbar;
         for (int eye = 0; eye < (stereo ? 2 : 1); eye++) addToolbar(toolbar, eye == 0);
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(56)));
         tabRow = new LinearLayout(this);
@@ -171,7 +180,8 @@ public final class BrowserActivity extends Activity {
             }
         });
         imu = new UsbImuPoseSource(this);
-        openNewTab(HOME);
+        String initialUrl = getIntent().getStringExtra(EXTRA_URL);
+        openNewTab(initialUrl == null ? HOME : initialUrl);
     }
 
     private void createBundledView(BrowserTab owner) {
@@ -264,6 +274,7 @@ public final class BrowserActivity extends Activity {
 
     private void selectTab(BrowserTab selected) {
         if (selected == tab) return;
+        exitExternalImmersive();
         closeLinkMenu();
         closeFind();
         closeHistoryPanel();
@@ -286,6 +297,7 @@ public final class BrowserActivity extends Activity {
 
     private void closeTab(BrowserTab item) {
         if (tabs.size() == 1) return;
+        exitExternalImmersive();
         int index = tabs.indexOf(item);
         if (index < 0) return;
         tabs.remove(index);
@@ -723,6 +735,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void pageStarted() {
+        exitExternalImmersive();
         closeLinkMenu();
         if (findView == null) controls.browserInputInvalidated(this);
         else closeFind();
@@ -928,6 +941,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void openPageInBrowser(String url, boolean fromHistory) {
+        exitExternalImmersive();
         closeLinkMenu();
         closeFind();
         closeHistoryPanel();
@@ -969,7 +983,8 @@ public final class BrowserActivity extends Activity {
 
     private WebView externalView(BrowserTab owner) {
         if (owner.external != null) return owner.external;
-        // The public web runs in a WebView that has no XR Desk JavaScript interfaces.
+        // Public pages get a read-only pose bridge and the same minimal WebXR runtime
+        // as the bundled pages. Only the layout and eye output differ.
         owner.external = new WebView(this);
         useDesktopUserAgent(owner.external);
         owner.external.getSettings().setUseWideViewPort(true);
@@ -978,6 +993,9 @@ public final class BrowserActivity extends Activity {
         owner.external.getSettings().setDomStorageEnabled(true);
         owner.external.getSettings().setAllowFileAccess(false);
         owner.external.getSettings().setAllowContentAccess(false);
+        owner.external.addJavascriptInterface(HeadPoseBridge.INSTANCE, "xrDeskPose");
+        owner.external.addJavascriptInterface(new ExternalXrDisplay(owner), "xrDeskDisplay");
+        installExternalRuntime(owner);
         addLinkLongPress(owner, owner.external);
         owner.external.setWebViewClient(new WebViewClient() {
             @Override
@@ -1008,6 +1026,12 @@ public final class BrowserActivity extends Activity {
             public void onReceivedTitle(WebView view, String title) {
                 if (!owner.destroyed && owner.active == view) renderTabs();
             }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                Log.i(TAG, "page: " + message.message());
+                return true;
+            }
         });
         if (stereo) {
             LinearLayout eyes = new LinearLayout(this);
@@ -1023,6 +1047,88 @@ public final class BrowserActivity extends Activity {
         }
         owner.page.addView(owner.externalContainer, new FrameLayout.LayoutParams(-1, -1));
         return owner.external;
+    }
+
+    private void installExternalRuntime(BrowserTab owner) {
+        String source = externalRuntimeSource();
+        if (source.isEmpty()) return;
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            Log.w(TAG, "WebView does not support document-start scripts");
+            return;
+        }
+        WebViewCompat.addDocumentStartJavaScript(owner.external, source, Collections.singleton("*"));
+    }
+
+    private String externalRuntimeSource() {
+        if (externalRuntimeSource != null) return externalRuntimeSource;
+        try (InputStream input = getAssets().open("webxr/runtime.js")) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int size;
+            while ((size = input.read(buffer)) != -1) output.write(buffer, 0, size);
+            externalRuntimeSource = new String(output.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            Log.e(TAG, "Unable to read the external WebXR runtime", e);
+            externalRuntimeSource = "";
+        }
+        return externalRuntimeSource;
+    }
+
+    private final class ExternalXrDisplay {
+        private final BrowserTab owner;
+
+        ExternalXrDisplay(BrowserTab owner) {
+            this.owner = owner;
+        }
+
+        @android.webkit.JavascriptInterface
+        public void setImmersive(final boolean immersive) {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (immersive) enterExternalImmersive(owner);
+                    else if (immersiveTab == owner) exitExternalImmersive();
+                }
+            });
+        }
+    }
+
+    private void enterExternalImmersive(BrowserTab owner) {
+        if (owner == null || owner.destroyed || owner != tab || owner.active != owner.external
+                || isFinishing() || isDestroyed()) return;
+        if (immersiveTab != null && immersiveTab != owner) exitExternalImmersive();
+        if (externalImmersive) return;
+        externalImmersive = true;
+        immersiveTab = owner;
+        closeLinkMenu();
+        closeFind();
+        closeHistoryPanel();
+        if (owner.mirror != null) owner.mirror.setVisibility(View.GONE);
+        toolbarRow.setVisibility(View.GONE);
+        tabRow.setVisibility(View.GONE);
+        bookmarkRow.setVisibility(View.GONE);
+        findRow.setVisibility(View.GONE);
+        controls.browserInputInvalidated(this);
+        Log.i(TAG, "External XR session started");
+    }
+
+    private void exitExternalImmersive() {
+        if (!externalImmersive) return;
+        BrowserTab owner = immersiveTab;
+        externalImmersive = false;
+        immersiveTab = null;
+        toolbarRow.setVisibility(View.VISIBLE);
+        tabRow.setVisibility(View.VISIBLE);
+        bookmarkRow.setVisibility(bookmarks.isEmpty() ? View.GONE : View.VISIBLE);
+        findRow.setVisibility(View.GONE);
+        if (owner != null && !owner.destroyed && owner.mirror != null) {
+            owner.mirror.setVisibility(View.VISIBLE);
+            owner.mirror.setImageDrawable(null);
+            if (owner == tab && owner.active == owner.external && resumed) {
+                ui.removeCallbacks(copyRightEye);
+                ui.post(copyRightEye);
+            }
+        }
+        Log.i(TAG, "External XR session ended");
     }
 
     private static void useDesktopUserAgent(WebView view) {
@@ -1326,6 +1432,7 @@ public final class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        exitExternalImmersive();
         closeFind();
         ui.removeCallbacks(copyRightEye);
         for (BrowserTab item : tabs) destroyTab(item);
