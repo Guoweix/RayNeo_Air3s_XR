@@ -1090,6 +1090,11 @@ public final class BrowserActivity extends Activity {
                 }
             });
         }
+
+        @android.webkit.JavascriptInterface
+        public boolean stereo() {
+            return BrowserActivity.this.stereo;
+        }
     }
 
     private void enterExternalImmersive(BrowserTab owner) {
