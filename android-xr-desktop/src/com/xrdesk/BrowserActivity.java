@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -453,10 +454,33 @@ public final class BrowserActivity extends Activity {
     }
 
     void showOriginalKeyboard() {
-        View editor = getCurrentFocus();
+        final View editor = getCurrentFocus();
         if (editor == null) return;
-        getSystemService(android.view.inputmethod.InputMethodManager.class)
-                .showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        final android.view.inputmethod.InputMethodManager keyboard =
+                getSystemService(android.view.inputmethod.InputMethodManager.class);
+        if (Build.VERSION.SDK_INT < 36) {
+            keyboard.showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            return;
+        }
+        // Android 16 caches the editor's automatic IME request, which the system rejected
+        // while the accessibility service was deferring the keyboard. Clear that request
+        // before asking again, or the second show is treated as a duplicate and cancelled.
+        WindowInsets insets = editor.getRootWindowInsets();
+        if (insets != null && insets.isVisible(WindowInsets.Type.ime())) {
+            keyboard.showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            return;
+        }
+        android.view.WindowInsetsController controller = editor.getWindowInsetsController();
+        if (controller != null) controller.hide(WindowInsets.Type.ime());
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                View current = getCurrentFocus();
+                if (current == null) current = editor;
+                Log.i(TAG, "Renewed the deferred browser IME request");
+                keyboard.showSoftInput(current,
+                        android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            }
+        }, 180);
     }
 
     private Button addButton(LinearLayout bar, String text, String label, boolean interactive,
