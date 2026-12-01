@@ -137,6 +137,10 @@ run_checks() {
         run_checks -e featurePhase save
         device shell am force-stop com.xrdesk
         run_checks -e featurePhase restore
+    elif [[ "${XRDESK_BINDINGS_ONLY:-false}" == true ]]; then
+        run_checks -e bindingPhase save
+        device shell am force-stop com.xrdesk
+        run_checks -e bindingPhase restore
     else
         run_checks
     fi
@@ -147,9 +151,11 @@ run_checks() {
             XRDESK_BACK_HELPER_START)
                 bash "$PROJECT/back-helper.sh" -s "$SERIAL"
                 ;;
-            XRDESK_SETTINGS_CAPTURE)
-                device exec-out screencap -p > "$OUT/settings-screen.png"
-                test -s "$OUT/settings-screen.png"
+            XRDESK_SETTINGS_CAPTURE|XRDESK_BINDINGS_CAPTURE)
+                capture="$OUT/settings-screen.png"
+                if [[ "$line" == XRDESK_BINDINGS_CAPTURE ]]; then capture="$OUT/gesture-bindings.png"; fi
+                device exec-out screencap -p > "$capture"
+                test -s "$capture"
                 device shell 'echo ok > /data/local/tmp/xrdesk-settings-captured'
                 ;;
             XRDESK_BROWSER_SCREENSHOT)
@@ -190,7 +196,8 @@ run_checks() {
         esac
     done
 grep -Eq '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt"
-if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true || "${XRDESK_BROWSER_FEATURE:-}" == history ]]; then
+if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true || "${XRDESK_BROWSER_FEATURE:-}" == history \
+    || "${XRDESK_BINDINGS_ONLY:-false}" == true ]]; then
     [[ "$(grep -Ec '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt")" == 2 ]]
 fi
 

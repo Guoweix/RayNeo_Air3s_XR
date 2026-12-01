@@ -6,6 +6,7 @@ import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
@@ -43,6 +44,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private String bookmarkPhase;
     private String browserFeature;
     private String featurePhase;
+    private String bindingPhase;
     private boolean imuChecks;
     private boolean inputOnly;
     private int originalImePolicy = -1;
@@ -60,6 +62,7 @@ public final class WorkspaceChecks extends Instrumentation {
         bookmarkPhase = args == null ? "" : args.getString("bookmarkPhase", "");
         browserFeature = args == null ? "" : args.getString("browserFeature", "");
         featurePhase = args == null ? "" : args.getString("featurePhase", "");
+        bindingPhase = args == null ? "" : args.getString("bindingPhase", "");
         browserOnly = browserDefaults || !bookmarkPhase.isEmpty() || !browserFeature.isEmpty() || imuChecks
                 || args != null && "true".equals(args.getString("browserOnly"));
         start();
@@ -92,6 +95,11 @@ public final class WorkspaceChecks extends Instrumentation {
             if (inputOnly) setTestImePolicy();
             shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
             await("drawer on secondary display", this::drawerVisible);
+            if (!bindingPhase.isEmpty()) {
+                checkGestureBindings();
+                finish(Activity.RESULT_OK, bundle("\nXR Desk emulator checks passed.\n"));
+                return;
+            }
             if (inputOnly) {
                 checkInputScenarios();
                 restoreImePolicy();
@@ -930,6 +938,110 @@ public final class WorkspaceChecks extends Instrumentation {
 
     private void headCommand(String command) throws IOException {
         shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd " + command);
+    }
+
+    private void scrollToSetting(String label) throws Exception {
+        Point size = new Point();
+        getTargetContext().getSystemService(DisplayManager.class).getDisplay(0).getRealSize(size);
+        for (int i = 0; i < 3 && findNode(0, label) == null; i++) {
+            shell("input -d 0 swipe " + size.x / 2 + " " + size.y * 4 / 5 + " "
+                    + size.x / 2 + " " + size.y / 3 + " 350");
+            automation.waitForIdle(250, 3000);
+        }
+        for (int i = 0; i < 2 && findNode(0, label) == null; i++) {
+            shell("input -d 0 swipe " + size.x / 2 + " " + size.y / 3 + " "
+                    + size.x / 2 + " " + size.y * 4 / 5 + " 350");
+            automation.waitForIdle(250, 3000);
+        }
+        awaitNode(0, label);
+    }
+
+    private void bindGesture(String row, String gesture, String result) throws Exception {
+        scrollToSetting(row);
+        tapPhoneControl(row);
+        tapPhoneControl(gesture);
+        awaitNode(0, result);
+    }
+
+    private void checkGestureBindings() throws Exception {
+        tapPhoneControl("设置");
+        scrollToSetting("恢复默认");
+        if ("restore".equals(bindingPhase)) {
+            awaitNode(0, "切换到右工作区 · 三指右滑");
+            require(findNode(0, "恢复默认").performAction(AccessibilityNodeInfo.ACTION_CLICK), "Reset was not clickable");
+            await("persisted gesture overrides cleared",
+                    () -> getTargetContext().getSharedPreferences("touchpad-gestures", Context.MODE_PRIVATE)
+                            .getAll().isEmpty());
+            passed("gesture bindings persisted after process restart and restored defaults");
+            tapPhoneControl("返回触控板");
+            checkInteractiveWorkspaces();
+            return;
+        }
+        require(findNode(0, "恢复默认").performAction(AccessibilityNodeInfo.ACTION_CLICK), "Reset was not clickable");
+        scrollToSetting("拖动 · 单指轻点后按住");
+        tapPhoneControl("打开工作区 · 三指上滑");
+        tapPhoneControl("双指轻点");
+        awaitNode(0, "手势已被绑定");
+        tapPhoneControl("知道了");
+        awaitNode(0, "打开工作区 · 三指上滑");
+        passed("conflicting gesture rejected without changing the binding");
+        bindGesture("打开工作区 · 三指上滑", "三指轻点", "打开工作区 · 三指轻点");
+        bindGesture("滚动 · 双指上下滑", "三指上滑", "滚动 · 三指上滑");
+        bindGesture("关闭当前工作区 · 未绑定", "双指上下滑", "关闭当前工作区 · 双指上下滑");
+        bindGesture("返回 · 双指轻点", "三指下滑", "返回 · 三指下滑");
+        bindGesture("切换到左工作区 · 三指右滑", "双指轻点", "切换到左工作区 · 双指轻点");
+        bindGesture("切换到右工作区 · 三指左滑", "三指右滑", "切换到右工作区 · 三指右滑");
+        bindGesture("切换到左工作区 · 双指轻点", "三指左滑", "切换到左工作区 · 三指左滑");
+        bindGesture("拖动 · 单指轻点后按住", "双指左右滑", "拖动 · 双指左右滑");
+        shell("rm -f /data/local/tmp/xrdesk-settings-captured");
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_BINDINGS_CAPTURE\n"));
+        await("gesture bindings screenshot", () ->
+                "ok".equals(shell("cat /data/local/tmp/xrdesk-settings-captured").trim()));
+        tapPhoneControl("返回触控板");
+        launchFromGrid("XR Alpha");
+        enterFixtureDetail("XR Alpha");
+        automation.waitForIdle(350, 4000);
+        headCommand("pad_trace");
+        Rect seek = awaitNode(glasses, "XR progress");
+        cursor(seek.left + seek.width() / 4, seek.centerY());
+        swipe(2, 155, 0);
+        await("custom drag changes fixture progress", () -> progress() > 55);
+        passed("two-finger horizontal drag");
+        Rect scroll = awaitNode(glasses, "XR scroll list");
+        cursor(scroll.centerX(), scroll.centerY());
+        swipe(3, 0, -210);
+        awaitNode(glasses, "XR scroll moved");
+        passed("three-finger upward scroll");
+        swipe(3, 0, 190);
+        awaitNode(glasses, "Home XR Alpha");
+        passed("three-finger downward Back");
+        tapThreeFingers();
+        await("three-finger tap opens drawer", this::drawerVisible);
+        swipe(3, 0, 190);
+        await("three-finger downward swipe collapses drawer without closing the task", () -> !drawerVisible()
+                && findNode(glasses, "Home XR Alpha") != null);
+        tapThreeFingers();
+        await("drawer reopens", this::drawerVisible);
+        launchFromGrid("XR Bravo");
+        swipe(3, -200, 0);
+        await("custom three-finger left swipe selects left workspace", () -> current().equals("alpha"));
+        await("left transition ends", () -> onMain(() -> !session.isTransitioning()));
+        swipe(3, 200, 0);
+        await("custom three-finger right swipe selects right workspace", () -> current().equals("bravo"));
+        await("right transition ends", () -> onMain(() -> !session.isTransitioning()));
+        passed("custom drawer opening, safe drawer collapse and both workspace directions");
+        int bravo = activeTask("bravo");
+        swipe(2, 0, 190);
+        await("two-finger vertical swipe closes the current workspace", () -> !current().equals("bravo"));
+        awaitTaskRemoved(bravo);
+        await("drawer shown after the current workspace closes", this::drawerVisible);
+        passed("two-finger vertical swipe really removes the current secondary-display task");
+    }
+
+    private void tapThreeFingers() throws Exception {
+        phoneOrigin(0, 0);
+        begin(3);
+        releaseWorkspacePreview(0, 0);
     }
 
     private void awaitPoseLog(String message) throws Exception {

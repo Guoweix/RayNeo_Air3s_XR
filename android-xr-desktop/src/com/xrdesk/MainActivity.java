@@ -7,6 +7,7 @@ import android.app.NotificationManager;
 import android.content.pm.PackageManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.drawable.GradientDrawable;
@@ -32,6 +33,10 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.xrdesk.GestureBindings.Action;
+import com.xrdesk.GestureBindings.Gesture;
+import java.util.ArrayList;
+import java.util.EnumMap;
 
 
 /**
@@ -79,7 +84,10 @@ public class MainActivity extends Activity {
     private final float[] centroid = new float[2];
     private boolean multiMoved;
     private boolean multiEnded;
-    private boolean twoFingerTapMoved;
+    private boolean multiTapMoved;
+    private Action swipeAction;
+    private boolean workspacePreview;
+    private boolean collapseDrawerSwipe;
     private float initialSpanX, initialSpanY;
     private static final int THREE_HORIZONTAL = 1;
     private static final int THREE_VERTICAL = 2;
@@ -117,6 +125,8 @@ public class MainActivity extends Activity {
     private Switch wirelessBackSwitch;
     private boolean wirelessBackStarting;
     private View touchpad;
+    private GestureBindings gestureBindings;
+    private final EnumMap<Action, Button> bindingButtons = new EnumMap<>(Action.class);
 
     private final Handler ui = new Handler();
     private final Runnable updateBackSwitch = new Runnable() {
@@ -135,7 +145,8 @@ public class MainActivity extends Activity {
     private final Runnable beginDrag = new Runnable() {
         @Override
         public void run() {
-            if (secondTap && maxPointers == 1 && touchStroke == null) {
+            if (secondTap && maxPointers == 1 && touchStroke == null
+                    && gestureBindings.actionFor(Gesture.TAP_HOLD) == Action.DRAG) {
                 touchStroke = beginTouch(cursorX, cursorY);
             }
         }
@@ -223,6 +234,7 @@ public class MainActivity extends Activity {
         displays = getSystemService(DisplayManager.class);
         displays.registerDisplayListener(displayListener, ui);
         BackInputBridge.setEnabled(true);
+        gestureBindings = new GestureBindings(getSharedPreferences("touchpad-gestures", MODE_PRIVATE));
         buildUi();
 
         IntentFilter f = new IntentFilter(ACTION_CMD);
@@ -356,9 +368,11 @@ public class MainActivity extends Activity {
     }
 
     private View buildSettingsPage(int background) {
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setBackgroundColor(background);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(background);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(14), dp(8), dp(14), dp(16));
@@ -366,11 +380,13 @@ public class MainActivity extends Activity {
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(14), dp(8), dp(14), 0);
         header.addView(label("XR Desk 设置", 22, 0xffedf3f9), new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(action("返回触控板", 0xff202c3a, 0xffedf3f9, new Runnable() {
             @Override public void run() { showSettings(false); }
         }), new LinearLayout.LayoutParams(-2, dp(48)));
-        page.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
+        screen.addView(header, new LinearLayout.LayoutParams(-1, dp(60)));
+        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         addSettingsHeading(page, "无障碍");
         accessibilityStatus = addSettingsDescription(page, "");
@@ -379,15 +395,15 @@ public class MainActivity extends Activity {
         }), new LinearLayout.LayoutParams(-1, dp(48)));
 
         addSettingsHeading(page, "三指手势");
-        addSettingsDescription(page, "上滑打开桌面，下滑回到当前应用，左右滑动切换工作区。");
-        addSettingsDescription(page, "单指移动和轻点，轻点后按住可拖动。双指可滚动或翻页。");
+        addSettingsDescription(page, "默认上滑打开桌面。抽屉打开时，下滑收起抽屉并回到应用。");
+        addSettingsDescription(page, "默认右滑切到左邻工作区，左滑切到右邻工作区，顺序以抽屉卡片为准。");
         addSettingsDescription(page, "小米手机如果系统抢走三指手势，请到系统设置 → 更多设置 → 快捷手势，关闭三指下滑截屏和三指长按区域截屏。");
         page.addView(action("打开系统设置", 0xff202c3a, 0xffedf3f9, new Runnable() {
             @Override public void run() { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
         }), new LinearLayout.LayoutParams(-1, dp(48)));
 
         addSettingsHeading(page, "副屏返回");
-        addSettingsDescription(page, "双指轻点返回。启用助手可以把返回操作发送到眼镜副屏。");
+        addSettingsDescription(page, "启用助手可以把返回操作发送到眼镜副屏。默认手势为双指轻点。");
         if (Build.VERSION.SDK_INT >= 31) {
             wirelessBackSwitch = new Switch(this);
             wirelessBackSwitch.setTextColor(0xffd8e4ef);
@@ -402,7 +418,57 @@ public class MainActivity extends Activity {
         } else {
             addSettingsDescription(page, "无线调试助手需要 Android 12 或更新版本。");
         }
-        return scroll;
+        addSettingsHeading(page, "手势绑定");
+        addSettingsDescription(page, "关闭当前工作区会结束副屏上的应用任务，默认未绑定。绑定单指轻点后，单次轻点会执行所选动作。");
+        for (Action operation : Action.values()) {
+            Button button = action("", 0xff202c3a, 0xffedf3f9, new Runnable() {
+                @Override public void run() { chooseGesture(operation); }
+            });
+            bindingButtons.put(operation, button);
+            page.addView(button, new LinearLayout.LayoutParams(-1, dp(48)));
+        }
+        page.addView(action("恢复默认", 0xff202c3a, 0xffedf3f9, new Runnable() {
+            @Override public void run() {
+                gestureBindings.restoreDefaults();
+                refreshGestureBindings();
+            }
+        }), new LinearLayout.LayoutParams(-1, dp(48)));
+        refreshGestureBindings();
+        return screen;
+    }
+
+    private void refreshGestureBindings() {
+        for (Action operation : Action.values()) {
+            bindingButtons.get(operation).setText(operation.label + " · " + gestureBindings.gestureFor(operation).label);
+        }
+    }
+
+    private void chooseGesture(Action operation) {
+        ArrayList<Gesture> candidates = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+        for (Gesture gesture : Gesture.values()) {
+            if (!operation.accepts(gesture)) continue;
+            candidates.add(gesture);
+            labels.add(gesture.label);
+        }
+        new AlertDialog.Builder(this).setTitle(operation.label)
+                .setSingleChoiceItems(labels.toArray(new String[0]),
+                        candidates.indexOf(gestureBindings.gestureFor(operation)), new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface dialog, int index) {
+                                dialog.dismiss();
+                                Gesture gesture = candidates.get(index);
+                                Action owner = gestureBindings.actionFor(gesture);
+                                if (owner != null && owner != operation) {
+                                    new AlertDialog.Builder(MainActivity.this).setTitle("手势已被绑定")
+                                            .setMessage(gesture.label + "已用于「" + owner.label + "」。请先为该动作改用其他手势。")
+                                            .setPositiveButton("知道了", null).show();
+                                    return;
+                                }
+                                gestureBindings.set(operation, gesture);
+                                refreshGestureBindings();
+                            }
+                        })
+                .setNegativeButton("取消", null).show();
     }
 
     private void addSettingsHeading(LinearLayout page, String title) {
@@ -744,7 +810,10 @@ public class MainActivity extends Activity {
                 moved = false;
                 multiMoved = false;
                 multiEnded = false;
-                twoFingerTapMoved = false;
+                multiTapMoved = false;
+                swipeAction = null;
+                workspacePreview = false;
+                collapseDrawerSwipe = false;
                 gestureAxis = 0;
                 gestureDirection = 0;
                 pageDirection = 0;
@@ -780,6 +849,7 @@ public class MainActivity extends Activity {
                     readCentroid(e);
                     lastX = downX = centroid[0];
                     lastY = downY = centroid[1];
+                    multiTapMoved = false;
                     multitouchStarted = e.getEventTime();
                     if (maxPointers == 2) {
                         gestureCursorX = cursorX;
@@ -813,21 +883,18 @@ public class MainActivity extends Activity {
                 ui.removeCallbacks(beginDrag);
                 if (maxPointers == 1) {
                     finishSingleFinger(e);
-                } else if (maxPointers == 2 && !multiMoved && !twoFingerTapMoved
+                } else if ((maxPointers == 2 || maxPointers == 3) && !multiMoved && !multiTapMoved
                         && e.getEventTime() - multitouchStarted < ViewConfiguration.getLongPressTimeout()) {
-                    handleBack();
+                    runGestureAction(gestureBindings.actionFor(maxPointers == 2 ? Gesture.TWO_TAP : Gesture.THREE_TAP));
                 } else if (maxPointers == 2 && (pageDirection != 0 || draggingAppPage) && drawerGesture) {
                     session.finishHorizontalGesture(gestureCursorX, gestureCursorY, pageDirection, draggingAppPage);
                     draggingAppPage = false;
-                } else if (maxPointers == 3) {
-                    boolean handled = !browserRequested && session.finishWorkspaceDrag(gestureDirection != 0);
-                    if (!handled && gestureDirection != 0) {
-                        if (gestureAxis == THREE_VERTICAL) {
-                            if (gestureDirection > 0) bringDesktop();
-                            else if (session.isDrawerVisible()) session.dismissDrawer();
-                        } else {
-                            cycleApp(gestureDirection);
-                        }
+                } else if (maxPointers == 2 || maxPointers == 3) {
+                    boolean committed = maxPointers == 2 || gestureDirection != 0;
+                    boolean handled = workspacePreview && session.finishWorkspaceDrag(committed);
+                    if (!handled && committed) {
+                        if (collapseDrawerSwipe) session.dismissDrawer();
+                        else runGestureAction(swipeAction);
                     }
                 }
                 finishTouch();
@@ -851,7 +918,9 @@ public class MainActivity extends Activity {
         if (!moved && secondTap) {
             ui.removeCallbacks(beginDrag);
             tapPending = false;
-            if (touchStroke == null) touchStroke = beginTouch(cursorX, cursorY);
+            if (touchStroke == null && gestureBindings.actionFor(Gesture.TAP_HOLD) == Action.DRAG) {
+                touchStroke = beginTouch(cursorX, cursorY);
+            }
         }
         moved = true;
         moveBy((x - lastX) * SENSITIVITY, (y - lastY) * SENSITIVITY);
@@ -898,6 +967,24 @@ public class MainActivity extends Activity {
         return "none";
     }
 
+    private void runGestureAction(Action operation) {
+        if (operation == null) return;
+        switch (operation) {
+            case BACK: handleBack(); break;
+            case OPEN: bringDesktop(); break;
+            case CLOSE:
+                WorkspaceSession.Workspace workspace = session.current();
+                if (!browserRequested && !switchingMode && !session.isTransitioning() && workspace != null) {
+                    session.close(workspace);
+                    if (session.current() != workspace && !session.isDrawerVisible()) bringDesktop();
+                }
+                break;
+            case LEFT: cycleApp(-1); break;
+            case RIGHT: cycleApp(1); break;
+            default: break;
+        }
+    }
+
     private void moveMultipleFingers(MotionEvent e) {
         readCentroid(e);
         float dx = centroid[0] - downX;
@@ -905,6 +992,7 @@ public class MainActivity extends Activity {
         if (maxPointers == 3) {
             float ax = Math.abs(dx);
             float ay = Math.abs(dy);
+            multiTapMoved |= Math.hypot(dx, dy) > touchSlop;
             if (gestureAxis == 0) {
                 if (dy < -touchSlop && ay >= ax * 0.85f) {
                     gestureAxis = THREE_VERTICAL;
@@ -922,10 +1010,25 @@ public class MainActivity extends Activity {
             int distance = gestureAxis == THREE_VERTICAL && dy < 0 ? 2 * touchSlop : 4 * touchSlop;
             gestureDirection = gestureAxis == 0 || Math.abs(displacement) <= distance
                     ? 0 : displacement < 0 ? 1 : -1;
-            if (gestureAxis != 0) {
+            if (multiMoved) {
+                moveContinuousSwipe();
+            } else if (gestureAxis != 0) {
                 boolean horizontal = gestureAxis == THREE_HORIZONTAL;
-                float travel = horizontal ? touchpad.getWidth() : touchpad.getHeight();
-                if (!browserRequested) session.dragWorkspace(horizontal, -displacement / Math.max(1f, travel * (horizontal ? 0.65f : 0.4f)));
+                Gesture gesture = horizontal ? (dx < 0 ? Gesture.THREE_LEFT : Gesture.THREE_RIGHT)
+                        : (dy < 0 ? Gesture.THREE_UP : Gesture.THREE_DOWN);
+                collapseDrawerSwipe = drawerGesture && gesture == Gesture.THREE_DOWN;
+                swipeAction = collapseDrawerSwipe ? null : gestureBindings.actionFor(gesture);
+                if (swipeAction == Action.DRAG || swipeAction == Action.SCROLL) {
+                    if (gestureDirection != 0) {
+                        if (workspacePreview) session.finishWorkspaceDrag(false);
+                        workspacePreview = false;
+                        verticalScroll = !horizontal;
+                        startContinuousSwipe();
+                        moveContinuousSwipe();
+                    }
+                } else if (!browserRequested) {
+                    previewWorkspaceSwipe(horizontal, displacement);
+                }
             }
             return;
         }
@@ -934,7 +1037,7 @@ public class MainActivity extends Activity {
         float spanDeltaY = e.getY(1) - e.getY(0) - initialSpanY;
         float translation = (float) Math.hypot(dx, dy);
         float spanChange = (float) Math.hypot(spanDeltaX, spanDeltaY);
-        twoFingerTapMoved |= translation > touchSlop || spanChange > 2 * touchSlop;
+        multiTapMoved |= translation > touchSlop || spanChange > 2 * touchSlop;
         if (!multiMoved) {
             if (translation <= 2 * touchSlop || spanChange >= 2 * translation) return;
             // Leave time for the third finger before committing a continuous two-finger stroke.
@@ -946,27 +1049,54 @@ public class MainActivity extends Activity {
             }
             multiMoved = true;
             verticalScroll = Math.abs(dy) >= Math.abs(dx);
-            if (!drawerGesture) {
-                scrollX = clamp(cursorX, 0, dispW - 1);
-                scrollY = clamp(cursorY, 0, dispH - 1);
-                touchStroke = beginTouch(scrollX, scrollY);
-            }
+            swipeAction = gestureBindings.actionFor(verticalScroll ? Gesture.TWO_VERTICAL : Gesture.TWO_HORIZONTAL);
+            if (swipeAction == Action.DRAG || (!drawerGesture && (swipeAction == Action.SCROLL
+                    || (!verticalScroll && swipeAction == null)))) startContinuousSwipe();
         }
-        if (drawerGesture) {
-            if (!verticalScroll) {
-                pageDirection = Math.abs(dx) <= 2 * touchSlop ? 0 : dx < 0 ? 1 : -1;
-                float progress = dx / Math.max(1f, touchpad.getWidth() * 0.65f);
-                draggingAppPage |= session.dragAppPage(gestureCursorX, gestureCursorY, progress);
-            }
+        if (drawerGesture && !verticalScroll && swipeAction == null) {
+            pageDirection = Math.abs(dx) <= 2 * touchSlop ? 0 : dx < 0 ? 1 : -1;
+            float progress = dx / Math.max(1f, touchpad.getWidth() * 0.65f);
+            draggingAppPage |= session.dragAppPage(gestureCursorX, gestureCursorY, progress);
+        } else if (touchStroke != null) {
+            moveContinuousSwipe();
+        }
+    }
+
+    private void previewWorkspaceSwipe(boolean horizontal, float displacement) {
+        float travel = horizontal ? touchpad.getWidth() * 0.65f : touchpad.getHeight() * 0.4f;
+        float progress = Math.abs(displacement) / Math.max(1f, travel);
+        if (swipeAction == Action.LEFT || swipeAction == Action.RIGHT) {
+            workspacePreview |= session.dragWorkspace(true, swipeAction == Action.RIGHT ? progress : -progress);
+        } else if (swipeAction == Action.OPEN || collapseDrawerSwipe) {
+            workspacePreview |= session.dragWorkspace(false, swipeAction == Action.OPEN ? progress : -progress);
+        } else if (workspacePreview) {
+            session.finishWorkspaceDrag(false);
+            workspacePreview = false;
+        }
+    }
+
+    private void startContinuousSwipe() {
+        multiMoved = true;
+        scrollX = cursorX;
+        scrollY = cursorY;
+        touchStroke = beginTouch(scrollX, scrollY);
+    }
+
+    private void moveContinuousSwipe() {
+        float dx = (centroid[0] - lastX) * SENSITIVITY;
+        float dy = (centroid[1] - lastY) * SENSITIVITY;
+        lastX = centroid[0];
+        lastY = centroid[1];
+        if (swipeAction == Action.DRAG) {
+            moveBy(dx, dy);
+            if (touchStroke != null) touchStroke.move(cursorX, cursorY);
             return;
         }
         if (verticalScroll) {
-            scrollY = clamp(scrollY + (centroid[1] - lastY) * SENSITIVITY, 0, dispH - 1);
+            scrollY = clamp(scrollY + dy, 0, dispH - 1);
         } else {
-            scrollX = clamp(scrollX + (centroid[0] - lastX) * SENSITIVITY, 0, dispW - 1);
+            scrollX = clamp(scrollX + dx, 0, dispW - 1);
         }
-        lastX = centroid[0];
-        lastY = centroid[1];
         if (touchStroke != null) touchStroke.move(scrollX, scrollY);
     }
 
@@ -991,7 +1121,9 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(singleTap);
         if (tapPending) {
             tapPending = false;
-            doClick();
+            Action operation = gestureBindings.actionFor(Gesture.TAP);
+            if (operation == null) doClick();
+            else runGestureAction(operation);
         }
     }
 
