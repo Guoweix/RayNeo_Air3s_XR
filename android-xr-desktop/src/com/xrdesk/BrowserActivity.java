@@ -9,6 +9,8 @@ import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.PixelCopy;
@@ -106,6 +108,7 @@ public final class BrowserActivity extends Activity {
         }
     }
     private LinearLayout historyPanel;
+    private LinearLayout linkMenu;
     private LinearLayout findRow;
     private final ArrayList<EditText> findInputs = new ArrayList<>();
     private final ArrayList<TextView> findResults = new ArrayList<>();
@@ -179,6 +182,7 @@ public final class BrowserActivity extends Activity {
         owner.web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         owner.web.getSettings().setAllowFileAccess(false);
         owner.web.getSettings().setAllowContentAccess(false);
+        addLinkLongPress(owner, owner.web);
         owner.web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap icon) {
@@ -258,6 +262,7 @@ public final class BrowserActivity extends Activity {
 
     private void selectTab(BrowserTab selected) {
         if (selected == tab) return;
+        closeLinkMenu();
         closeFind();
         closeHistoryPanel();
         controls.browserInputInvalidated(this);
@@ -646,6 +651,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void openFind() {
+        closeLinkMenu();
         closeHistoryPanel();
         controls.browserInputInvalidated(this);
         WebView view = tab.active;
@@ -692,6 +698,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void pageStarted() {
+        closeLinkMenu();
         if (findView == null) controls.browserInputInvalidated(this);
         else closeFind();
     }
@@ -753,6 +760,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void showHistoryPanel() {
+        closeLinkMenu();
         closeFind();
         closeHistoryPanel();
         controls.browserInputInvalidated(this);
@@ -895,6 +903,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void openPageInBrowser(String url, boolean fromHistory) {
+        closeLinkMenu();
         closeFind();
         closeHistoryPanel();
         controls.browserInputInvalidated(this);
@@ -944,6 +953,7 @@ public final class BrowserActivity extends Activity {
         owner.external.getSettings().setDomStorageEnabled(true);
         owner.external.getSettings().setAllowFileAccess(false);
         owner.external.getSettings().setAllowContentAccess(false);
+        addLinkLongPress(owner, owner.external);
         owner.external.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -995,6 +1005,92 @@ public final class BrowserActivity extends Activity {
         String browser = chrome.find() ? "Chrome/" + chrome.group(1) + " " : "";
         view.getSettings().setUserAgentString("Mozilla/5.0 (X11; Linux x86_64) "
                 + "AppleWebKit/537.36 (KHTML, like Gecko) " + browser + "Safari/537.36");
+    }
+
+    private void addLinkLongPress(BrowserTab owner, WebView view) {
+        view.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View pressed) {
+                if (tab != owner || owner.active != view || !resumed) return false;
+                WebView.HitTestResult hit = view.getHitTestResult();
+                if (hit == null) return false;
+                if (hit.getType() == WebView.HitTestResult.SRC_ANCHOR_TYPE) {
+                    String url = hit.getExtra();
+                    if (url == null || !isHttps(url)) return false;
+                    showLinkMenu(url);
+                    return true;
+                }
+                if (hit.getType() != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) return false;
+                String page = view.getUrl();
+                Handler reply = new Handler(Looper.getMainLooper(), new Handler.Callback() {
+                    @Override public boolean handleMessage(Message message) {
+                        String url = message.getData().getString("url");
+                        if (tab == owner && !owner.destroyed && owner.active == view && resumed
+                                && TextUtils.equals(page, view.getUrl()) && url != null && isHttps(url)) {
+                            showLinkMenu(url);
+                        }
+                        return true;
+                    }
+                });
+                view.requestFocusNodeHref(reply.obtainMessage());
+                return true;
+            }
+        });
+    }
+
+    private void showLinkMenu(String url) {
+        closeLinkMenu();
+        closeHistoryPanel();
+        closeFind();
+        controls.browserInputInvalidated(this);
+        linkMenu = new LinearLayout(this);
+        linkMenu.setBackgroundColor(0x99000000);
+        linkMenu.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { closeLinkMenu(); }
+        });
+        for (int eye = 0; eye < toolbars.size(); eye++) {
+            boolean interactive = eye == 0;
+            FrameLayout pane = new FrameLayout(this);
+            if (!interactive) pane.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            linkMenu.addView(pane, new LinearLayout.LayoutParams(0, -1, 1));
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(12), dp(12), dp(12));
+            card.setBackground(toolbarSurface(0xff17283e, 0xff49617b));
+            card.setClickable(true);
+            FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(dp(400), -2,
+                    Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            box.topMargin = dp(24);
+            pane.addView(card, box);
+
+            TextView target = new TextView(this);
+            target.setText(url);
+            target.setTextColor(0xfff1f7ff);
+            target.setPadding(dp(6), dp(4), dp(6), dp(10));
+            target.setMaxLines(2);
+            target.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(target, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout actions = new LinearLayout(this);
+            card.addView(actions, new LinearLayout.LayoutParams(-1, dp(44)));
+            addButton(actions, "在当前页打开", "在当前页打开", interactive, new Runnable() {
+                @Override public void run() { openAddress(url); }
+            }, dp(120));
+            Button inTab = addButton(actions, "在新标签打开", "在新标签打开", interactive, new Runnable() {
+                @Override public void run() { openNewTab(url); }
+            }, dp(120));
+            inTab.setEnabled(tabs.size() < TAB_LIMIT);
+            inTab.setAlpha(tabs.size() < TAB_LIMIT ? 1f : 0.45f);
+            addButton(actions, "取消", "取消打开链接", interactive, new Runnable() {
+                @Override public void run() { closeLinkMenu(); }
+            }, dp(72));
+        }
+        contents.addView(linkMenu, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void closeLinkMenu() {
+        if (linkMenu == null) return;
+        contents.removeView(linkMenu);
+        linkMenu = null;
     }
 
     void findWebTextField(float x, float y, java.util.function.Consumer<WebTextField> result) {
@@ -1128,6 +1224,10 @@ public final class BrowserActivity extends Activity {
     public void onBackPressed() {
         if (tab == null) {
             super.onBackPressed();
+            return;
+        }
+        if (linkMenu != null) {
+            closeLinkMenu();
             return;
         }
         if (findView != null) {

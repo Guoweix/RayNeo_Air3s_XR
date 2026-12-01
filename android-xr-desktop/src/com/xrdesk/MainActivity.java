@@ -28,6 +28,7 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -108,6 +109,11 @@ public class MainActivity extends Activity {
     private BrowserActivity selectedToolbar;
     private BrowserActivity.WebTextField selectedWebField;
     private long inputSelection;
+    private View touchpadPage;
+    private View settingsPage;
+    private Button settingsButton;
+    private TextView accessibilityStatus;
+    private boolean settingsOpen;
     private Switch wirelessBackSwitch;
     private boolean wirelessBackStarting;
     private View touchpad;
@@ -286,11 +292,8 @@ public class MainActivity extends Activity {
 
 
         LinearLayout actions = new LinearLayout(this);
-        Button settings = action("无障碍", 0xff202c3a, 0xffd8e4ef, new Runnable() {
-            @Override
-            public void run() {
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            }
+        settingsButton = action("设置", 0xff202c3a, 0xffd8e4ef, new Runnable() {
+            @Override public void run() { showSettings(true); }
         });
         connectionButton = action("连接眼镜", 0xff73d3c8, 0xff122527, new Runnable() {
             @Override
@@ -311,7 +314,7 @@ public class MainActivity extends Activity {
         actions.addView(desktopButton, desktopSize);
         LinearLayout.LayoutParams settingsSize = new LinearLayout.LayoutParams(0, dp(48), 1);
         settingsSize.setMarginStart(dp(6));
-        actions.addView(settings, settingsSize);
+        actions.addView(settingsButton, settingsSize);
         inputButton = action("输入", 0xff73d3c8, 0xff122527, new Runnable() {
             @Override
             public void run() {
@@ -323,42 +326,8 @@ public class MainActivity extends Activity {
         actions.addView(inputButton, inputSize);
         root.addView(actions);
 
-        TextView gestures = label("单指移动、轻点，轻点后按住可拖动\n双指滚动或翻页，轻点返回\n三指上下开合桌面，左右切换工作区",
-                12, 0xffa6b8ca);
-        gestures.setPadding(dp(2), dp(10), dp(2), dp(10));
-        gestures.setLineSpacing(dp(3), 1);
-        gestures.setVisibility(View.GONE);
-        LinearLayout details = new LinearLayout(this);
-        details.setGravity(Gravity.CENTER_VERTICAL);
-        details.addView(statusView, new LinearLayout.LayoutParams(0, -2, 1));
-        if (Build.VERSION.SDK_INT >= 31) {
-            wirelessBackSwitch = new Switch(this);
-            wirelessBackSwitch.setTextColor(0xffd8e4ef);
-            wirelessBackSwitch.setTextSize(12);
-            wirelessBackSwitch.setSwitchPadding(dp(5));
-            wirelessBackSwitch.setPadding(dp(4), 0, dp(4), 0);
-            wirelessBackSwitch.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View view) {
-                    toggleWirelessBack();
-                }
-            });
-            details.addView(wirelessBackSwitch, new LinearLayout.LayoutParams(-2, dp(44)));
-        }
-        TextView help = label("手势说明 ▾", 12, 0xffa6b8ca);
-        help.setGravity(Gravity.CENTER);
-        help.setPadding(dp(8), 0, dp(4), 0);
-        help.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                boolean expand = gestures.getVisibility() != View.VISIBLE;
-                gestures.setVisibility(expand ? View.VISIBLE : View.GONE);
-                help.setText(expand ? "手势说明 ▴" : "手势说明 ▾");
-            }
-        });
-        details.addView(help, new LinearLayout.LayoutParams(-2, dp(44)));
-        root.addView(details);
-        root.addView(gestures);
+        statusView.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(statusView, new LinearLayout.LayoutParams(-1, dp(44)));
 
         FrameLayout pad = new FrameLayout(this);
         touchpad = pad;
@@ -376,8 +345,95 @@ public class MainActivity extends Activity {
         });
         root.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        setContentView(root);
+        FrameLayout pages = new FrameLayout(this);
+        touchpadPage = root;
+        settingsPage = buildSettingsPage(background);
+        settingsPage.setVisibility(View.GONE);
+        pages.addView(touchpadPage, new FrameLayout.LayoutParams(-1, -1));
+        pages.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(pages);
         refreshControls();
+    }
+
+    private View buildSettingsPage(int background) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(background);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(14), dp(8), dp(14), dp(16));
+        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(label("XR Desk 设置", 22, 0xffedf3f9), new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(action("返回触控板", 0xff202c3a, 0xffedf3f9, new Runnable() {
+            @Override public void run() { showSettings(false); }
+        }), new LinearLayout.LayoutParams(-2, dp(48)));
+        page.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
+
+        addSettingsHeading(page, "无障碍");
+        accessibilityStatus = addSettingsDescription(page, "");
+        page.addView(action("打开无障碍设置", 0xff202c3a, 0xffedf3f9, new Runnable() {
+            @Override public void run() { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+        }), new LinearLayout.LayoutParams(-1, dp(48)));
+
+        addSettingsHeading(page, "三指手势");
+        addSettingsDescription(page, "上滑打开桌面，下滑回到当前应用，左右滑动切换工作区。");
+        addSettingsDescription(page, "单指移动和轻点，轻点后按住可拖动。双指可滚动或翻页。");
+        addSettingsDescription(page, "小米手机如果系统抢走三指手势，请到系统设置 → 更多设置 → 快捷手势，关闭三指下滑截屏和三指长按区域截屏。");
+        page.addView(action("打开系统设置", 0xff202c3a, 0xffedf3f9, new Runnable() {
+            @Override public void run() { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+        }), new LinearLayout.LayoutParams(-1, dp(48)));
+
+        addSettingsHeading(page, "副屏返回");
+        addSettingsDescription(page, "双指轻点返回。启用助手可以把返回操作发送到眼镜副屏。");
+        if (Build.VERSION.SDK_INT >= 31) {
+            wirelessBackSwitch = new Switch(this);
+            wirelessBackSwitch.setTextColor(0xffd8e4ef);
+            wirelessBackSwitch.setTextSize(14);
+            wirelessBackSwitch.setPadding(dp(8), 0, dp(8), 0);
+            wirelessBackSwitch.setBackground(surface(0xff17202c, 12, 0xff314255));
+            wirelessBackSwitch.setContentDescription("副屏返回助手");
+            wirelessBackSwitch.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) { toggleWirelessBack(); }
+            });
+            page.addView(wirelessBackSwitch, new LinearLayout.LayoutParams(-1, dp(48)));
+        } else {
+            addSettingsDescription(page, "无线调试助手需要 Android 12 或更新版本。");
+        }
+        return scroll;
+    }
+
+    private void addSettingsHeading(LinearLayout page, String title) {
+        TextView heading = label(title, 17, 0xffedf3f9);
+        heading.setAccessibilityHeading(true);
+        heading.setPadding(0, dp(20), 0, dp(6));
+        page.addView(heading);
+    }
+
+    private TextView addSettingsDescription(LinearLayout page, String text) {
+        TextView description = label(text, 14, 0xffa6b8ca);
+        description.setLineSpacing(dp(3), 1);
+        description.setPadding(0, 0, 0, dp(10));
+        page.addView(description);
+        return description;
+    }
+
+    private void showSettings(boolean open) {
+        settingsOpen = open;
+        clearInputSelection();
+        resetPad();
+        touchpadPage.setVisibility(open ? View.GONE : View.VISIBLE);
+        settingsPage.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (!open) settingsButton.requestFocus();
+        refreshControls();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (settingsOpen) showSettings(false);
+        else super.onBackPressed();
     }
 
     private TextView label(String text, int size, int color) {
@@ -432,6 +488,7 @@ public class MainActivity extends Activity {
         else if (!inputReady) statusView.setText("请先启用 XR Desk 无障碍服务");
         else if (connected) statusView.setText("眼镜已连接  ·  " + dispW + " × " + dispH);
         else statusView.setText(deskRequested ? "等待眼镜连接…" : "眼镜未连接");
+        accessibilityStatus.setText(inputReady ? "XR Desk Input 已启用" : "XR Desk Input 未启用");
         refreshBackSwitch();
     }
 
@@ -1045,7 +1102,7 @@ public class MainActivity extends Activity {
 
     private void updateKeyboardMode() {
         XrInputService service = XrInputService.get();
-        if (service != null) service.deferSoftKeyboard(phoneResumed && targetDisplayId > 0 && !keyboardRequested);
+        if (service != null) service.deferSoftKeyboard(phoneResumed && !settingsOpen && targetDisplayId > 0 && !keyboardRequested);
     }
 
     private void clearInputSelection() {

@@ -117,6 +117,7 @@ public final class WorkspaceChecks extends Instrumentation {
                 return;
             }
 
+            checkPhoneSettings();
             cursor(950, 770);
             swipe(2, -180, 0);
             await("double swipe advances the app page", () -> onMain(() -> session.page()) == 1);
@@ -891,6 +892,40 @@ public final class WorkspaceChecks extends Instrumentation {
     private void tapPhoneControl(String label) throws Exception {
         Rect bounds = awaitNode(0, label);
         shell("input -d 0 tap " + bounds.centerX() + " " + bounds.centerY());
+    }
+
+    private void checkPhoneSettings() throws Exception {
+        awaitNode(0, "XR 触控板");
+        require(findNode(0, "副屏返回助手") == null, "Return settings leaked onto the touchpad page");
+        tapPhoneControl("设置");
+        awaitNode(0, "XR Desk 设置");
+        awaitNode(0, "XR Desk Input 已启用");
+        awaitNode(0, "三指手势");
+        awaitNode(0, "副屏返回助手");
+        require(findNode(0, "XR 触控板") == null, "Touchpad exposed while settings are open");
+        shell("rm -f /data/local/tmp/xrdesk-settings-captured");
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_SETTINGS_CAPTURE\n"));
+        await("settings screenshot", () ->
+                "ok".equals(shell("cat /data/local/tmp/xrdesk-settings-captured").trim()));
+
+        tapPhoneControl("返回触控板");
+        awaitNode(0, "XR 触控板");
+        tapPhoneControl("设置");
+        tapPhoneControl("打开无障碍设置");
+        await("Android accessibility settings on the phone", () ->
+                shell("dumpsys window displays").lines().anyMatch(line -> line.contains("mCurrentFocus=Window{")
+                        && line.contains("com.android.settings/") && line.contains("AccessibilitySettings")));
+        automation.waitForIdle(350, 4000);
+        shell("input -d 0 keyevent KEYCODE_BACK");
+        await("XR Desk regains phone focus", () ->
+                shell("dumpsys window displays").lines().anyMatch(line -> line.contains("mCurrentFocus=Window{")
+                        && line.contains("com.xrdesk/com.xrdesk.MainActivity")));
+        awaitNode(0, "XR Desk 设置");
+        automation.waitForIdle(350, 4000);
+        shell("input -d 0 keyevent KEYCODE_BACK");
+        awaitNode(0, "XR 触控板");
+        require(drawerVisible(), "Phone settings displaced the glasses desktop");
+        passed("phone settings groups, accessibility route, and return to the touchpad");
     }
 
     private void headCommand(String command) throws IOException {

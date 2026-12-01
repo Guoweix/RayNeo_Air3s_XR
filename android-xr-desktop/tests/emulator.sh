@@ -147,6 +147,11 @@ run_checks() {
             XRDESK_BACK_HELPER_START)
                 bash "$PROJECT/back-helper.sh" -s "$SERIAL"
                 ;;
+            XRDESK_SETTINGS_CAPTURE)
+                device exec-out screencap -p > "$OUT/settings-screen.png"
+                test -s "$OUT/settings-screen.png"
+                device shell 'echo ok > /data/local/tmp/xrdesk-settings-captured'
+                ;;
             XRDESK_BROWSER_SCREENSHOT)
                 device emu screenrecord screenshot --display 1 "$OUT/sbs"
                 capture="$(find "$OUT/sbs" -maxdepth 1 -name '*.png' -print -quit)"
