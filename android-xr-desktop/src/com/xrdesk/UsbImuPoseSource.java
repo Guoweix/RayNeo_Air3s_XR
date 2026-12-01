@@ -19,10 +19,6 @@ final class UsbImuPoseSource implements HeadPoseSource {
     private static final String TAG = "XRDeskImu";
     private static final long SAMPLE_TIMEOUT_NS = 2_000_000_000L;
     private static final float GYRO_SCALE = (float) (Math.PI / 180);
-    // Assume a Z-up sensor basis for M4a: X stays right, Y maps to -Z, Z to +Y.
-    private static final Orientation SENSOR_TO_XR =
-            new Orientation(Math.sqrt(0.5), -Math.sqrt(0.5), 0, 0);
-
     private final Context context;
     private final UsbManager manager;
     private volatile Sample sample;
@@ -162,8 +158,9 @@ final class UsbImuPoseSource implements HeadPoseSource {
                     sensor.mag[0], sensor.mag[1], sensor.mag[2], dt);
             float[] q = ahrs.getQuaternion();
             if (!finite(q)) return;
-            Orientation orientation = SENSOR_TO_XR.multiply(new Orientation(q[0], q[1], q[2], q[3]))
-                    .multiply(SENSOR_TO_XR.inverse());
+            // The Air 3s body frame is already +X right, +Y up, +Z toward the
+            // viewer. Rotating the body frame here maps a head yaw onto roll.
+            Orientation orientation = new Orientation(q[0], q[1], q[2], q[3]);
             if (initial == null) {
                 initial = orientation.inverse();
                 Log.i(TAG, "Received Air 3s IMU samples");
