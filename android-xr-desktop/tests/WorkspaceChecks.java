@@ -499,6 +499,10 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkBrowserFeature() throws Exception {
+        if ("video".equals(browserFeature)) {
+            checkImmersiveVideo();
+            return;
+        }
         if ("zoom".equals(browserFeature)) {
             checkZoom();
             return;
@@ -655,6 +659,47 @@ public final class WorkspaceChecks extends Instrumentation {
         sendStatus(Activity.RESULT_OK, bundle("XRDESK_FEATURE_SCREENSHOT " + name + "\n"));
         await("host screenshot for " + name, () ->
                 name.equals(shell("cat /data/local/tmp/xrdesk-feature-captured").trim()));
+    }
+
+    private void checkImmersiveVideo() throws Exception {
+        launchBrowserFromGrid();
+        openAddressForInputCheck(BUNDLED_HOME);
+        click(glasses, "180° Stereo Video");
+        awaitNode(glasses, "180° Stereo Video");
+        click(glasses, "Play in VR");
+        await("community video first decoded SBS frame", 90_000, () ->
+                videoLog().contains("first SBS frame 3840x1920"));
+        awaitNode(glasses, "Exit VR");
+        tapVideoControl("暂停");
+        awaitNode(glasses, "播放");
+        await("video pause reached media element", () -> videoLog().contains("paused time="));
+        tapVideoControl("前进 15 秒");
+        await("forward seek landed", 45_000, () -> videoLog().contains("seek +15")
+                && videoLog().contains("seek complete"));
+        tapVideoControl("后退 15 秒");
+        await("backward seek landed", 45_000, () -> videoLog().contains("seek -15")
+                && videoLog().lines().filter(line -> line.contains("seek complete")).count() >= 2);
+        captureBrowserFeature("video");
+        long priorPlays = videoLog().lines().filter(line -> line.contains("playing time=")).count();
+        tapVideoControl("播放");
+        awaitNode(glasses, "暂停");
+        await("video resumed", () ->
+                videoLog().lines().filter(line -> line.contains("playing time=")).count() > priorPlays);
+        tapVideoControl("Exit VR");
+        awaitNode(glasses, "Play in VR");
+        awaitNode(glasses, "Playback ended");
+        passed("touchpad controls paused, sought both ways, resumed and exited the 180-degree stereo community video");
+    }
+
+    private void tapVideoControl(String label) throws Exception {
+        Rect control = awaitNode(glasses, label);
+        cursor(control.centerX(), control.centerY());
+        Rect pad = awaitNode(0, "XR 触控板");
+        shell("input -d 0 tap " + pad.centerX() + " " + pad.centerY());
+    }
+
+    private String videoLog() throws IOException {
+        return shell("logcat -d -s XRDeskWebXR:I");
     }
 
     private void openAddressForInputCheck(String url) throws Exception {

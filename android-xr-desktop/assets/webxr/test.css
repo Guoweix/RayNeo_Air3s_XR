@@ -26,3 +26,39 @@ button { font: inherit; padding: 8px 16px; }
 .vr-primary:focus-visible { outline: 3px solid #e5faff; outline-offset: 3px; }
 .vr-primary:hover { background: #a6f0e6; }
 .vr-primary:disabled { opacity: 0.55; cursor: default; }
+
+.video-controls {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: max-content;
+    max-width: calc(100% - 24px);
+    padding: 8px 12px;
+    text-align: center;
+    background: rgba(16, 27, 39, 0.92);
+    border: 1px solid #455d72;
+    border-radius: 18px;
+}
+.video-controls output { display: block; margin-bottom: 7px; color: #c7d8e8; font-size: 16px; }
+.video-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.video-actions button {
+    min-height: 48px;
+    padding: 5px 14px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: #31475b;
+    color: #f2f7fc;
+    font-size: 16px;
+}
+.video-actions button:active { border-color: #8ee4d6; }
+.video-actions button:disabled { opacity: 0.55; }
+.video-actions #pause, .right-eye-controls .video-actions button:nth-child(2) {
+    background: #8ee4d6;
+    color: #102b29;
+    font-weight: 700;
+}
+.video-controls #exit { position: static; }
+.stereo-page .video-controls { left: 25%; max-width: calc(50% - 24px); }
+.stereo-page .right-eye-controls { left: 75%; pointer-events: none; }

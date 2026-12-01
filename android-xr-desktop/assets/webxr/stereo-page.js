@@ -1,6 +1,6 @@
 (() => {
     const main = document.querySelector('main');
-    const exit = document.querySelector('#exit');
+    const controls = document.querySelector('#video-controls') || document.querySelector('#exit');
     const left = document.createElement('div');
     const right = document.createElement('div');
     left.className = 'eye-page left-eye-page';
@@ -9,11 +9,18 @@
     main.before(left, right);
     left.append(main);
 
-    const rightExit = exit.cloneNode(true);
-    rightExit.removeAttribute('id');
-    rightExit.classList.add('right-eye-exit');
-    rightExit.inert = true;
-    exit.after(rightExit);
+    const rightControls = controls.cloneNode(false);
+    rightControls.removeAttribute('id');
+    rightControls.classList.add(controls.id === 'exit' ? 'right-eye-exit' : 'right-eye-controls');
+    rightControls.inert = true;
+    controls.after(rightControls);
+
+    function syncControls() {
+        const copy = controls.cloneNode(true);
+        for (const element of copy.querySelectorAll('[id]')) element.removeAttribute('id');
+        rightControls.replaceChildren(...copy.childNodes);
+        rightControls.hidden = controls.hidden;
+    }
 
     function syncPage() {
         const copy = main.cloneNode(true);
@@ -30,13 +37,12 @@
         right.replaceChildren(copy);
         right.scrollTop = left.scrollTop;
         right.scrollLeft = left.scrollLeft;
-        rightExit.hidden = exit.hidden;
     }
     new MutationObserver(syncPage).observe(main, {
         subtree: true, childList: true, attributes: true, characterData: true
     });
-    new MutationObserver(() => { rightExit.hidden = exit.hidden; }).observe(exit, {
-        attributes: true, attributeFilter: ['hidden']
+    new MutationObserver(syncControls).observe(controls, {
+        subtree: true, childList: true, characterData: true, attributes: true
     });
     main.addEventListener('input', syncPage);
     main.addEventListener('change', syncPage);
@@ -45,4 +51,5 @@
         right.scrollLeft = left.scrollLeft;
     }, { passive: true });
     syncPage();
+    syncControls();
 })();

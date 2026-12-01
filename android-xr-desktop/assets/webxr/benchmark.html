@@ -3,19 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>360° Video Benchmark</title>
+<title>180° Stereo Video</title>
 <link rel="stylesheet" href="/test.css">
 <script src="/benchmark.js" defer></script>
 </head>
 <body>
 <main>
-  <h1>360° Video Benchmark</h1>
-  <p>City 360 · A-Frame</p>
+  <h1>180° Stereo Video</h1>
+  <p>Sloths · Immersive Web 社区样片</p>
   <button id="play" class="vr-primary">Play in VR</button>
   <p id="status" role="status"></p>
   <p><a href="/index.html">Back to browser</a></p>
 </main>
 <canvas id="output" hidden></canvas>
-<button id="exit" hidden>Exit VR</button>
+<div id="video-controls" class="video-controls" hidden>
+  <output id="video-time" aria-live="off">0:00 / --:--</output>
+  <div class="video-actions">
+    <button id="rewind" disabled aria-label="后退 15 秒">−15 秒</button>
+    <button id="pause" disabled>暂停</button>
+    <button id="forward" disabled aria-label="前进 15 秒">+15 秒</button>
+    <button id="mute">打开声音</button>
+    <button id="exit">Exit VR</button>
+  </div>
+</div>
 </body>
 </html>

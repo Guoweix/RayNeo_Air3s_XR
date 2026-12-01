@@ -59,7 +59,8 @@ public final class BrowserActivity extends Activity {
     static final String EXTRA_STEREO = "stereo";
     private static final String TAG = "XRDeskWebXR";
     private static final String ORIGIN = "https://xrdesk.local";
-    private static final String VIDEO = "https://cdn.aframe.io/360-video-boilerplate/video/city.mp4";
+    private static final String VIDEO =
+            "https://d25a56pc18k0co.cloudfront.net/sloths_binaural_3840_180_3D-injected.mp4";
     private static final String TEST_PAGE = ORIGIN + "/index.html";
     private static final String HOME = "https://www.google.com/";
     private static final int TAB_LIMIT = 3;
@@ -215,7 +216,7 @@ public final class BrowserActivity extends Activity {
                             return new WebResourceResponse("text/html", "UTF-8", 200, "OK",
                                     Collections.singletonMap("Content-Security-Policy",
                                             "default-src 'none'; script-src 'self'; style-src 'self'; "
-                                            + "connect-src https://cdn.aframe.io; media-src blob:; base-uri 'none'; frame-ancestors 'none'"),
+                                            + "media-src " + VIDEO + "; base-uri 'none'; frame-ancestors 'none'"),
                                     openPage(url));
                         }
                         if (url.equals(ORIGIN + "/runtime.js") || url.equals(ORIGIN + "/test.js")

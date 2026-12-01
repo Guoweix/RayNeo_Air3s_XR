@@ -42,12 +42,14 @@
     }
 
     class XRWebGLLayer {
-        constructor(session, gl) {
+        constructor(session, gl, options = {}) {
             if (session !== activeSession || !(gl instanceof WebGL2RenderingContext)) throw unsupported();
             this.session = session;
             this.gl = gl;
-            this.framebufferWidth = 1920;
-            this.framebufferHeight = 1080;
+            const requested = options.framebufferScaleFactor ?? 1;
+            const scale = Number.isFinite(requested) ? Math.max(0.25, Math.min(1, requested)) : 1;
+            this.framebufferWidth = 2 * Math.round(960 * scale);
+            this.framebufferHeight = Math.round(1080 * scale);
             this.previousSize = [gl.canvas.width, gl.canvas.height];
             gl.canvas.width = this.framebufferWidth;
             gl.canvas.height = this.framebufferHeight;
