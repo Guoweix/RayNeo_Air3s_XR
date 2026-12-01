@@ -10,6 +10,8 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.PointF;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
@@ -23,6 +25,7 @@ import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
@@ -31,6 +34,9 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ScrollView;
 import android.widget.Switch;
+import android.widget.SeekBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.xrdesk.GestureBindings.Action;
@@ -125,7 +131,14 @@ public class MainActivity extends Activity {
     private Switch wirelessBackSwitch;
     private boolean wirelessBackStarting;
     private View touchpad;
-    private GestureBindings gestureBindings;
+    private GestureBindings touchpadBindings;
+    private GestureBindings gyroBindings;
+    private boolean editingGyroBindings;
+    private boolean gyroEnabled;
+    private SharedPreferences pointerPreferences;
+    private PhoneGyroMouse phoneGyro;
+    private Button gyroResetButton;
+    private TextView padLabel;
     private final EnumMap<Action, Button> bindingButtons = new EnumMap<>(Action.class);
 
     private final Handler ui = new Handler();
@@ -146,7 +159,7 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             if (secondTap && maxPointers == 1 && touchStroke == null
-                    && gestureBindings.actionFor(Gesture.TAP_HOLD) == Action.DRAG) {
+                    && activeBindings().actionFor(Gesture.TAP_HOLD) == Action.DRAG) {
                 touchStroke = beginTouch(cursorX, cursorY);
             }
         }
@@ -197,7 +210,9 @@ public class MainActivity extends Activity {
             String cmd = intent.getStringExtra("cmd");
             if (cmd == null) return;
             Log.i(TAG, "CMD " + cmd);
-            if ("pad_trace".equals(cmd)) padTrace.setEnabled(intent.getBooleanExtra("enabled", true));
+            if ("gyro_pose".equals(cmd) && PhoneGyroMouse.isEmulator()) {
+                phoneGyro.emulate(intent.getFloatExtra("yaw", 0f), intent.getFloatExtra("pitch", 0f));
+            } else if ("pad_trace".equals(cmd)) padTrace.setEnabled(intent.getBooleanExtra("enabled", true));
             else if ("head".equals(cmd)) HeadPoseBridge.INSTANCE.inject(
                     intent.getFloatExtra("yaw", 0), intent.getFloatExtra("pitch", 0),
                     intent.getFloatExtra("roll", 0));
@@ -234,7 +249,14 @@ public class MainActivity extends Activity {
         displays = getSystemService(DisplayManager.class);
         displays.registerDisplayListener(displayListener, ui);
         BackInputBridge.setEnabled(true);
-        gestureBindings = new GestureBindings(getSharedPreferences("touchpad-gestures", MODE_PRIVATE));
+        touchpadBindings = new GestureBindings(getSharedPreferences("touchpad-gestures", MODE_PRIVATE));
+        gyroBindings = new GestureBindings(getSharedPreferences("gyro-gestures", MODE_PRIVATE));
+        pointerPreferences = getSharedPreferences("phone-pointer", MODE_PRIVATE);
+        phoneGyro = new PhoneGyroMouse(this, ui, new PhoneGyroMouse.Listener() {
+            @Override public void aim(float x, float y) { aimPhoneCursor(x, y); }
+        });
+        gyroEnabled = phoneGyro.isAvailable() && pointerPreferences.getBoolean("gyro-enabled", false);
+        phoneGyro.setSensitivity(gyroSensitivityScale(pointerPreferences.getInt("gyro-sensitivity", 4)));
         buildUi();
 
         IntentFilter f = new IntentFilter(ACTION_CMD);
@@ -268,6 +290,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         phoneResumed = false;
+        updateGyroListening();
         clearInputSelection();
         ui.removeCallbacks(updateBackSwitch);
         resetPad();
@@ -339,13 +362,22 @@ public class MainActivity extends Activity {
         root.addView(actions);
 
         statusView.setGravity(Gravity.CENTER_VERTICAL);
-        root.addView(statusView, new LinearLayout.LayoutParams(-1, dp(44)));
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.addView(statusView, new LinearLayout.LayoutParams(0, -1, 1));
+        gyroResetButton = action("复位", 0xff202c3a, 0xffedf3f9, new Runnable() {
+            @Override public void run() {
+                resetPad();
+                phoneGyro.recenter();
+            }
+        });
+        statusRow.addView(gyroResetButton, new LinearLayout.LayoutParams(dp(64), -1));
+        root.addView(statusRow, new LinearLayout.LayoutParams(-1, dp(44)));
 
         FrameLayout pad = new FrameLayout(this);
         touchpad = pad;
         pad.setContentDescription("XR 触控板");
         pad.setBackground(surface(0xff17202c, 22, 0xff314255));
-        TextView padLabel = label("触控板", 17, 0xff8298af);
+        padLabel = label("触控板", 17, 0xff8298af);
         padLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         pad.addView(padLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         pad.setOnTouchListener(new View.OnTouchListener() {
@@ -418,7 +450,20 @@ public class MainActivity extends Activity {
         } else {
             addSettingsDescription(page, "无线调试助手需要 Android 12 或更新版本。");
         }
+        addGyroSettings(page);
         addSettingsHeading(page, "手势绑定");
+        RadioGroup profiles = new RadioGroup(this);
+        profiles.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton trackpad = addBindingProfile(profiles, "触控板模式");
+        RadioButton gyro = addBindingProfile(profiles, "陀螺仪模式");
+        profiles.check(trackpad.getId());
+        profiles.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(RadioGroup group, int id) {
+                editingGyroBindings = id == gyro.getId();
+                refreshGestureBindings();
+            }
+        });
+        page.addView(profiles, new LinearLayout.LayoutParams(-1, -2));
         addSettingsDescription(page, "关闭当前工作区会结束副屏上的应用任务，默认未绑定。绑定单指轻点后，单次轻点会执行所选动作。");
         for (Action operation : Action.values()) {
             Button button = action("", 0xff202c3a, 0xffedf3f9, new Runnable() {
@@ -429,7 +474,7 @@ public class MainActivity extends Activity {
         }
         page.addView(action("恢复默认", 0xff202c3a, 0xffedf3f9, new Runnable() {
             @Override public void run() {
-                gestureBindings.restoreDefaults();
+                editedBindings().restoreDefaults();
                 refreshGestureBindings();
             }
         }), new LinearLayout.LayoutParams(-1, dp(48)));
@@ -437,13 +482,77 @@ public class MainActivity extends Activity {
         return screen;
     }
 
+    private RadioButton addBindingProfile(RadioGroup profiles, String title) {
+        RadioButton button = new RadioButton(this);
+        button.setId(View.generateViewId());
+        button.setText(title);
+        button.setTextColor(0xffedf3f9);
+        profiles.addView(button, new RadioGroup.LayoutParams(0, dp(48), 1));
+        return button;
+    }
+
+    private void addGyroSettings(LinearLayout page) {
+        addSettingsHeading(page, "光标控制");
+        Switch enabled = new Switch(this);
+        enabled.setText("使用手机陀螺仪作为鼠标");
+        enabled.setTextColor(0xffedf3f9);
+        enabled.setChecked(gyroEnabled);
+        enabled.setEnabled(phoneGyro.isAvailable());
+        enabled.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(android.widget.CompoundButton button, boolean checked) {
+                resetPad();
+                gyroEnabled = checked;
+                pointerPreferences.edit().putBoolean("gyro-enabled", checked).apply();
+                phoneGyro.resetMode();
+                refreshControls();
+            }
+        });
+        page.addView(enabled, new LinearLayout.LayoutParams(-1, dp(48)));
+        addSettingsDescription(page, phoneGyro.isAvailable()
+                ? "旋转手机移动光标，触控区继续接收轻点和手势。点「复位」将当前朝向设为屏幕中心。"
+                : "此设备没有可用的旋转传感器。");
+        int setting = pointerPreferences.getInt("gyro-sensitivity", 4);
+        TextView speedLabel = addSettingsDescription(page, gyroSensitivityLabel(setting));
+        SeekBar speed = new SeekBar(this);
+        speed.setContentDescription("陀螺仪灵敏度");
+        speed.setMax(12);
+        speed.setProgress(setting);
+        speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                phoneGyro.setSensitivity(gyroSensitivityScale(progress));
+                speedLabel.setText(gyroSensitivityLabel(progress));
+                if (fromUser) pointerPreferences.edit().putInt("gyro-sensitivity", progress).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        page.addView(speed, new LinearLayout.LayoutParams(-1, dp(44)));
+    }
+
+    private static String gyroSensitivityLabel(int setting) {
+        return "陀螺仪灵敏度 " + (50 + setting * 12.5f) + "%";
+    }
+
+    private static float gyroSensitivityScale(int setting) {
+        return 0.5f + setting * 0.125f;
+    }
+
+    private GestureBindings activeBindings() {
+        return gyroEnabled ? gyroBindings : touchpadBindings;
+    }
+
+    private GestureBindings editedBindings() {
+        return editingGyroBindings ? gyroBindings : touchpadBindings;
+    }
+
     private void refreshGestureBindings() {
         for (Action operation : Action.values()) {
-            bindingButtons.get(operation).setText(operation.label + " · " + gestureBindings.gestureFor(operation).label);
+            bindingButtons.get(operation).setText(operation.label + " · " + editedBindings().gestureFor(operation).label);
         }
     }
 
     private void chooseGesture(Action operation) {
+        GestureBindings bindings = editedBindings();
         ArrayList<Gesture> candidates = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
         for (Gesture gesture : Gesture.values()) {
@@ -453,18 +562,18 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this).setTitle(operation.label)
                 .setSingleChoiceItems(labels.toArray(new String[0]),
-                        candidates.indexOf(gestureBindings.gestureFor(operation)), new DialogInterface.OnClickListener() {
+                        candidates.indexOf(bindings.gestureFor(operation)), new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface dialog, int index) {
                                 dialog.dismiss();
                                 Gesture gesture = candidates.get(index);
-                                Action owner = gestureBindings.actionFor(gesture);
+                                Action owner = bindings.actionFor(gesture);
                                 if (owner != null && owner != operation) {
                                     new AlertDialog.Builder(MainActivity.this).setTitle("手势已被绑定")
                                             .setMessage(gesture.label + "已用于「" + owner.label + "」。请先为该动作改用其他手势。")
                                             .setPositiveButton("知道了", null).show();
                                     return;
                                 }
-                                gestureBindings.set(operation, gesture);
+                                bindings.set(operation, gesture);
                                 refreshGestureBindings();
                             }
                         })
@@ -548,6 +657,9 @@ public class MainActivity extends Activity {
         connectionButton.setText(connected ? "断开连接" : deskRequested ? "取消连接" : "连接眼镜");
         desktopButton.setEnabled(connected);
         desktopButton.setAlpha(connected ? 1f : 0.5f);
+        gyroResetButton.setVisibility(gyroEnabled ? View.VISIBLE : View.GONE);
+        padLabel.setText(gyroEnabled ? "陀螺仪模式 · 点按和手势" : "触控板");
+        updateGyroListening();
         updateInputButton();
         updateKeyboardMode();
         if (switchingMode) statusView.setText("正在切换眼镜显示模式…");
@@ -885,7 +997,7 @@ public class MainActivity extends Activity {
                     finishSingleFinger(e);
                 } else if ((maxPointers == 2 || maxPointers == 3) && !multiMoved && !multiTapMoved
                         && e.getEventTime() - multitouchStarted < ViewConfiguration.getLongPressTimeout()) {
-                    runGestureAction(gestureBindings.actionFor(maxPointers == 2 ? Gesture.TWO_TAP : Gesture.THREE_TAP));
+                    runGestureAction(activeBindings().actionFor(maxPointers == 2 ? Gesture.TWO_TAP : Gesture.THREE_TAP));
                 } else if (maxPointers == 2 && (pageDirection != 0 || draggingAppPage) && drawerGesture) {
                     session.finishHorizontalGesture(gestureCursorX, gestureCursorY, pageDirection, draggingAppPage);
                     draggingAppPage = false;
@@ -918,12 +1030,12 @@ public class MainActivity extends Activity {
         if (!moved && secondTap) {
             ui.removeCallbacks(beginDrag);
             tapPending = false;
-            if (touchStroke == null && gestureBindings.actionFor(Gesture.TAP_HOLD) == Action.DRAG) {
+            if (touchStroke == null && activeBindings().actionFor(Gesture.TAP_HOLD) == Action.DRAG) {
                 touchStroke = beginTouch(cursorX, cursorY);
             }
         }
         moved = true;
-        moveBy((x - lastX) * SENSITIVITY, (y - lastY) * SENSITIVITY);
+        if (!gyroEnabled) moveBy((x - lastX) * SENSITIVITY, (y - lastY) * SENSITIVITY);
         lastX = x;
         lastY = y;
         if (touchStroke != null) touchStroke.move(cursorX, cursorY);
@@ -1017,7 +1129,7 @@ public class MainActivity extends Activity {
                 Gesture gesture = horizontal ? (dx < 0 ? Gesture.THREE_LEFT : Gesture.THREE_RIGHT)
                         : (dy < 0 ? Gesture.THREE_UP : Gesture.THREE_DOWN);
                 collapseDrawerSwipe = drawerGesture && gesture == Gesture.THREE_DOWN;
-                swipeAction = collapseDrawerSwipe ? null : gestureBindings.actionFor(gesture);
+                swipeAction = collapseDrawerSwipe ? null : activeBindings().actionFor(gesture);
                 if (swipeAction == Action.DRAG || swipeAction == Action.SCROLL) {
                     if (gestureDirection != 0) {
                         if (workspacePreview) session.finishWorkspaceDrag(false);
@@ -1049,7 +1161,7 @@ public class MainActivity extends Activity {
             }
             multiMoved = true;
             verticalScroll = Math.abs(dy) >= Math.abs(dx);
-            swipeAction = gestureBindings.actionFor(verticalScroll ? Gesture.TWO_VERTICAL : Gesture.TWO_HORIZONTAL);
+            swipeAction = activeBindings().actionFor(verticalScroll ? Gesture.TWO_VERTICAL : Gesture.TWO_HORIZONTAL);
             if (swipeAction == Action.DRAG || (!drawerGesture && (swipeAction == Action.SCROLL
                     || (!verticalScroll && swipeAction == null)))) startContinuousSwipe();
         }
@@ -1088,7 +1200,7 @@ public class MainActivity extends Activity {
         lastX = centroid[0];
         lastY = centroid[1];
         if (swipeAction == Action.DRAG) {
-            moveBy(dx, dy);
+            if (!gyroEnabled) moveBy(dx, dy);
             if (touchStroke != null) touchStroke.move(cursorX, cursorY);
             return;
         }
@@ -1121,7 +1233,7 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(singleTap);
         if (tapPending) {
             tapPending = false;
-            Action operation = gestureBindings.actionFor(Gesture.TAP);
+            Action operation = activeBindings().actionFor(Gesture.TAP);
             if (operation == null) doClick();
             else runGestureAction(operation);
         }
@@ -1157,6 +1269,7 @@ public class MainActivity extends Activity {
         cursorX = dispW / 2f;
         cursorY = dispH / 2f;
         session.attachDisplay(targetDisplayId);
+        if (gyroEnabled) phoneGyro.resetMode();
         bringDesktop();
         updateCursor();
         status("已启动到眼镜屏 " + targetDisplayId + " · " + dispW + "×" + dispH);
@@ -1434,6 +1547,7 @@ public class MainActivity extends Activity {
         session.attachDisplay(targetDisplayId);
         updateDisplaySize(glasses);
         setCursor(dispW / 2f, dispH / 2f);
+        updateGyroListening();
 
         Intent entry = new Intent(this, BrowserActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
@@ -1729,6 +1843,30 @@ public class MainActivity extends Activity {
         cursorX = clamp(cursorX + dx, 0, dispW - 1);
         cursorY = clamp(cursorY + dy, 0, dispH - 1);
         updateCursor();
+    }
+
+    private void updateGyroListening() {
+        phoneGyro.setListening(phoneResumed && gyroEnabled && !settingsOpen && targetDisplayId >= 0);
+    }
+
+    private void aimPhoneCursor(float x, float y) {
+        if (!gyroEnabled || targetDisplayId < 0) return;
+        float screenX = x;
+        float screenY = y;
+        switch (getDisplay().getRotation()) {
+            case Surface.ROTATION_90: screenX = -y; screenY = x; break;
+            case Surface.ROTATION_180: screenX = -x; screenY = -y; break;
+            case Surface.ROTATION_270: screenX = y; screenY = -x; break;
+            default: break;
+        }
+        setCursor((1 + screenX) * dispW / 2f, (1 + screenY) * dispH / 2f);
+        if (touchStroke != null && (secondTap || swipeAction == Action.DRAG)) {
+            touchStroke.move(cursorX, cursorY);
+        }
+    }
+
+    PointF cursorPosition() {
+        return new PointF(cursorX, cursorY);
     }
 
     private void setCursor(float x, float y) {

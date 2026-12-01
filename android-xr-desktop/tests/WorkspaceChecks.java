@@ -7,6 +7,7 @@ import android.app.UiAutomation;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Point;
+import android.graphics.PointF;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
@@ -45,6 +46,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private String browserFeature;
     private String featurePhase;
     private String bindingPhase;
+    private String gyroPhase;
     private boolean imuChecks;
     private boolean inputOnly;
     private int originalImePolicy = -1;
@@ -63,6 +65,7 @@ public final class WorkspaceChecks extends Instrumentation {
         browserFeature = args == null ? "" : args.getString("browserFeature", "");
         featurePhase = args == null ? "" : args.getString("featurePhase", "");
         bindingPhase = args == null ? "" : args.getString("bindingPhase", "");
+        gyroPhase = args == null ? "" : args.getString("gyroPhase", "");
         browserOnly = browserDefaults || !bookmarkPhase.isEmpty() || !browserFeature.isEmpty() || imuChecks
                 || args != null && "true".equals(args.getString("browserOnly"));
         start();
@@ -95,6 +98,11 @@ public final class WorkspaceChecks extends Instrumentation {
             if (inputOnly) setTestImePolicy();
             shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
             await("drawer on secondary display", this::drawerVisible);
+            if (!gyroPhase.isEmpty()) {
+                checkPhoneGyro();
+                finish(Activity.RESULT_OK, bundle("\nXR Desk emulator checks passed.\n"));
+                return;
+            }
             if (!bindingPhase.isEmpty()) {
                 checkGestureBindings();
                 finish(Activity.RESULT_OK, bundle("\nXR Desk emulator checks passed.\n"));
@@ -1042,6 +1050,109 @@ public final class WorkspaceChecks extends Instrumentation {
         phoneOrigin(0, 0);
         begin(3);
         releaseWorkspacePreview(0, 0);
+    }
+
+    private static final String GYRO_SWITCH = "使用手机陀螺仪作为鼠标";
+
+    private void checkPhoneGyro() throws Exception {
+        tapPhoneControl("设置");
+        scrollToSetting(GYRO_SWITCH);
+        AccessibilityNodeInfo toggle = findNode(0, GYRO_SWITCH);
+        if ("restore".equals(gyroPhase)) {
+            require(toggle.isChecked(), "Phone gyro mode lost after restart");
+            scrollToSetting("打开工作区 · 三指上滑");
+            scrollToSetting("陀螺仪模式");
+            tapPhoneControl("陀螺仪模式");
+            scrollToSetting("打开工作区 · 三指轻点");
+            tapPhoneControl("返回触控板");
+            awaitNode(0, "复位");
+            injectPhonePose(0, 0);
+            launchFromGrid("XR Alpha");
+            tapThreeFingers();
+            await("gyro profile opens drawer using three-finger tap", this::drawerVisible);
+            swipe(3, 0, 190);
+            await("drawer collapsed before switching modes", () -> !drawerVisible()
+                    && onMain(() -> !session.isTransitioning()));
+            tapPhoneControl("设置");
+            scrollToSetting(GYRO_SWITCH);
+            require(findNode(0, GYRO_SWITCH).performAction(AccessibilityNodeInfo.ACTION_CLICK),
+                    "Phone gyro switch was not clickable");
+            tapPhoneControl("返回触控板");
+            require(findNode(0, "复位") == null, "Recenter button did not hide in touchpad mode");
+            PointF before = phoneCursor();
+            injectPhonePose(25, 20);
+            require(phoneCursor().equals(before), "Pose still drove the cursor in touchpad mode");
+            if (before.x > 500) {
+                swipe(1, -90, 0);
+                await("touchpad drives cursor left again", () -> phoneCursor().x < before.x - 100);
+            } else {
+                swipe(1, 90, 0);
+                await("touchpad drives cursor right again", () -> phoneCursor().x > before.x + 100);
+            }
+            tapThreeFingers();
+            require(!drawerVisible(), "Gyro binding fired in touchpad mode");
+            swipe(3, 0, -200);
+            await("touchpad profile restored", this::drawerVisible);
+            passed("gyro switch and both profiles persisted independently; disabling gyro restored touchpad motion and bindings");
+            return;
+        }
+        if (!toggle.isChecked()) {
+            require(toggle.performAction(AccessibilityNodeInfo.ACTION_CLICK), "Phone gyro switch was not clickable");
+        }
+        scrollToSetting("陀螺仪模式");
+        tapPhoneControl("陀螺仪模式");
+        scrollToSetting("恢复默认");
+        require(findNode(0, "恢复默认").performAction(AccessibilityNodeInfo.ACTION_CLICK), "Gyro profile reset was not clickable");
+        bindGesture("打开工作区 · 三指上滑", "三指轻点", "打开工作区 · 三指轻点");
+        captureGyroSettings();
+        tapPhoneControl("返回触控板");
+        awaitNode(0, "复位");
+
+        Point size = new Point();
+        getTargetContext().getSystemService(DisplayManager.class).getDisplay(glasses).getRealSize(size);
+        float centerX = size.x / 2f;
+        float centerY = size.y / 2f;
+        injectPhonePose(0, 0);
+        await("first phone pose establishes center", () -> nearCenter(phoneCursor(), centerX, centerY));
+        injectPhonePose(18, 0);
+        await("positive phone yaw moves right", () -> phoneCursor().x > centerX + 200);
+        PointF right = phoneCursor();
+        injectPhonePose(-18, 0);
+        await("negative phone yaw moves left", () -> phoneCursor().x < centerX - 200);
+        PointF left = phoneCursor();
+        injectPhonePose(0, -16);
+        await("negative phone pitch moves up", () -> phoneCursor().y < centerY - 100);
+        PointF up = phoneCursor();
+        injectPhonePose(0, 16);
+        await("positive phone pitch moves down", () -> phoneCursor().y > centerY + 100);
+        PointF down = phoneCursor();
+        passed("phone yaw +18 / -18 moved right / left to " + right + " / " + left
+                + "; pitch -16 / +16 moved up / down to " + up + " / " + down);
+        tapPhoneControl("复位");
+        await("recentered phone cursor", () -> nearCenter(phoneCursor(), centerX, centerY));
+        injectPhonePose(0, 16);
+        SystemClock.sleep(650);
+        require(nearCenter(phoneCursor(), centerX, centerY), "Stationary phone drifted after recenter");
+        passed("phone recentered to " + phoneCursor() + " at the current +16 degree pitch and held there");
+    }
+
+    private void captureGyroSettings() throws Exception {
+        shell("rm -f /data/local/tmp/xrdesk-settings-captured");
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_GYRO_CAPTURE\n"));
+        await("phone gyro settings screenshot", () ->
+                "ok".equals(shell("cat /data/local/tmp/xrdesk-settings-captured").trim()));
+    }
+
+    private void injectPhonePose(int yaw, int pitch) throws IOException {
+        headCommand("gyro_pose --ef yaw " + yaw + " --ef pitch " + pitch);
+    }
+
+    private PointF phoneCursor() throws Exception {
+        return onMain(() -> session.controls.cursorPosition());
+    }
+
+    private boolean nearCenter(PointF cursor, float centerX, float centerY) {
+        return Math.abs(cursor.x - centerX) < 1 && Math.abs(cursor.y - centerY) < 1;
     }
 
     private void awaitPoseLog(String message) throws Exception {
