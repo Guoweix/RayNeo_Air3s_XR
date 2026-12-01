@@ -1303,6 +1303,11 @@ public class MainActivity extends Activity {
         Display display = activity.getDisplay();
         if (!browserRequested || display == null || !session.hasDisplay(display.getDisplayId())) return false;
         browser = activity;
+        if (pendingBrowserUrl != null) {
+            String url = pendingBrowserUrl;
+            pendingBrowserUrl = null;
+            activity.openAddress(url);
+        }
         return true;
     }
 

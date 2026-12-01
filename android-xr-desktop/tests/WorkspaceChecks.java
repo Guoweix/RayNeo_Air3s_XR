@@ -696,28 +696,29 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkExternalWebXr() throws Exception {
-        launchBrowserFromGrid();
-        openAddressForInputCheck("https://aframe.io/aframe/examples/boilerplate/360-video/");
-        await("A-Frame page", 60_000, () -> findNode(glasses, "360 Video") != null);
-        SystemClock.sleep(2500);
-        // A-Frame renders its VR button as a DOM overlay without accessible text.
-        Display display = getTargetContext().getSystemService(DisplayManager.class)
-                .getDisplay(glasses);
-        Point size = new Point();
-        display.getRealSize(size);
-        cursor(Math.round(size.x * 0.4846f), Math.round(size.y * 0.9028f));
+        // Launch from the drawer with the target URL already attached. Avoids the
+        // external page's address editor and keeps the public sample isolated.
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse"
+                + " --es url https://immersive-web.github.io/webxr-samples/immersive-vr-session.html");
+        awaitNode(glasses, "输入网址");
+        await("accessibility service", 10_000, () -> onMain(() -> XrInputService.get() != null));
+        SystemClock.sleep(15000);
+        captureBrowserFeature("external-before");
+        // The sample's ENTER VR button is a DOM button without an exposed label.
+        cursor(92, 269);
         phoneOrigin(0, 0);
         tapPhone();
         SystemClock.sleep(410);
         await("external XR session", 30_000, () -> shell("logcat -d -s XRDeskWebXR:I")
                 .contains("External XR session started"));
+        click(glasses, "角度居中");
         awaitNode(glasses, "退出 VR");
         captureBrowserFeature("external-xr");
         click(glasses, "退出 VR");
         await("external XR session ended", 30_000, () -> shell("logcat -d -s XRDeskWebXR:I")
                 .contains("External XR session ended"));
         awaitNode(glasses, "输入网址");
-        passed("external immersive-vr page entered SBS and exited through the glasses video controls");
+        passed("external immersive-vr page entered SBS and exited through the native overlay");
     }
 
     private void tapVideoControl(String label) throws Exception {

@@ -90,6 +90,7 @@ public final class BrowserActivity extends Activity {
     private LinearLayout tabRow;
     private boolean externalImmersive;
     private BrowserTab immersiveTab;
+    private FrameLayout externalOverlay;
     private String externalRuntimeSource;
     private final ArrayList<BrowserTab> tabs = new ArrayList<>();
     private final ArrayList<LinearLayout> tabBars = new ArrayList<>();
@@ -1091,10 +1092,6 @@ public final class BrowserActivity extends Activity {
             });
         }
 
-        @android.webkit.JavascriptInterface
-        public boolean stereo() {
-            return BrowserActivity.this.stereo;
-        }
     }
 
     private void enterExternalImmersive(BrowserTab owner) {
@@ -1113,6 +1110,7 @@ public final class BrowserActivity extends Activity {
         bookmarkRow.setVisibility(View.GONE);
         findRow.setVisibility(View.GONE);
         controls.browserInputInvalidated(this);
+        showExternalOverlay();
         Log.i(TAG, "External XR session started");
     }
 
@@ -1121,6 +1119,7 @@ public final class BrowserActivity extends Activity {
         BrowserTab owner = immersiveTab;
         externalImmersive = false;
         immersiveTab = null;
+        hideExternalOverlay();
         toolbarRow.setVisibility(View.VISIBLE);
         tabRow.setVisibility(View.VISIBLE);
         bookmarkRow.setVisibility(bookmarks.isEmpty() ? View.GONE : View.VISIBLE);
@@ -1134,6 +1133,145 @@ public final class BrowserActivity extends Activity {
             }
         }
         Log.i(TAG, "External XR session ended");
+    }
+
+    private void showExternalOverlay() {
+        if (externalOverlay == null) externalOverlay = buildExternalOverlay();
+        externalOverlay.setAlpha(0f);
+        externalOverlay.setVisibility(View.VISIBLE);
+        contents.bringChildToFront(externalOverlay);
+        externalOverlay.animate().alpha(1f).setDuration(180).start();
+    }
+
+    private void hideExternalOverlay() {
+        if (externalOverlay != null) externalOverlay.setVisibility(View.GONE);
+    }
+
+    private FrameLayout buildExternalOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setClickable(false);
+        overlay.setFocusable(false);
+        LinearLayout eyes = new LinearLayout(this);
+        eyes.setOrientation(LinearLayout.HORIZONTAL);
+        int eyeCount = stereo ? 2 : 1;
+        for (int eye = 0; eye < eyeCount; eye++) {
+            boolean interactive = eye == 0;
+            FrameLayout pane = new FrameLayout(this);
+            if (!interactive) {
+                pane.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            }
+            LinearLayout card = buildExternalXrCard(interactive);
+            FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(-2, -2,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            box.bottomMargin = dp(22);
+            pane.addView(card, box);
+            eyes.addView(pane, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        overlay.addView(eyes, new FrameLayout.LayoutParams(-1, -1));
+        contents.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        return overlay;
+    }
+
+    private LinearLayout buildExternalXrCard(boolean interactive) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(8), dp(8), dp(8), dp(8));
+        GradientDrawable surface = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xee0d1a28, 0xee1a3044});
+        surface.setCornerRadius(dp(26));
+        surface.setStroke(dp(1), 0x554e6f8a);
+        card.setBackground(surface);
+        card.setElevation(dp(12));
+
+        TextView badge = new TextView(this);
+        badge.setText("XR");
+        badge.setTextSize(12);
+        badge.setTextColor(0xff73d3c8);
+        badge.setLetterSpacing(0.12f);
+        badge.setGravity(Gravity.CENTER);
+        badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        card.addView(badge, new LinearLayout.LayoutParams(dp(36), dp(44)));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(0x334e6f8a);
+        LinearLayout.LayoutParams dividerSize = new LinearLayout.LayoutParams(dp(1), dp(26));
+        dividerSize.setMarginStart(dp(2));
+        dividerSize.setMarginEnd(dp(6));
+        card.addView(divider, dividerSize);
+
+        Button recenter = externalOverlayButton("角度居中", 0xff73d3c8, 0xff102b29,
+                interactive, new Runnable() {
+                    @Override public void run() {
+                        HeadPoseBridge.INSTANCE.recenter();
+                    }
+                });
+        Button exit = externalOverlayButton("退出 VR", 0xff4a2f35, 0xffffd6d6,
+                interactive, new Runnable() {
+                    @Override public void run() {
+                        endExternalSession();
+                    }
+                });
+        card.addView(recenter, externalOverlayButtonSize(6));
+        card.addView(exit, externalOverlayButtonSize(2));
+        if (!interactive) {
+            card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        return card;
+    }
+
+    private LinearLayout.LayoutParams externalOverlayButtonSize(int endMargin) {
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, dp(44));
+        size.setMarginStart(dp(4));
+        size.setMarginEnd(dp(endMargin));
+        return size;
+    }
+
+    private Button externalOverlayButton(String text, int fill, int textColor,
+                                         boolean interactive, Runnable action) {
+        Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        button.setText(text);
+        button.setTextColor(textColor);
+        button.setTextSize(16);
+        button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        button.setAllCaps(false);
+        button.setSingleLine(true);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinimumHeight(0);
+        button.setPadding(dp(18), 0, dp(18), 0);
+        GradientDrawable surface = new GradientDrawable();
+        surface.setColor(fill);
+        surface.setCornerRadius(dp(16));
+        surface.setStroke(dp(1), fill == 0xff73d3c8 ? 0x5573d3c8 : 0x557a4a55);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff), surface, null));
+        if (interactive) {
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    action.run();
+                }
+            });
+        } else {
+            button.setClickable(false);
+            button.setFocusable(false);
+            button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        return button;
+    }
+
+    private void endExternalSession() {
+        final BrowserTab owner = immersiveTab;
+        if (owner != null && !owner.destroyed && owner.external != null) {
+            owner.external.evaluateJavascript("window.xrDeskEndSession?.()", null);
+        }
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (externalImmersive && (owner == null || immersiveTab == owner)) {
+                    exitExternalImmersive();
+                }
+            }
+        }, 400);
     }
 
     private static void useDesktopUserAgent(WebView view) {

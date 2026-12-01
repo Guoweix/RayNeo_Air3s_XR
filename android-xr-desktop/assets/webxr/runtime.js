@@ -6,7 +6,6 @@
     const activationRequired = () => new DOMException('Use Enter VR to start', 'SecurityError');
     const unsupported = () => new DOMException('Unsupported XR configuration', 'NotSupportedError');
     let activeSession;
-    let videoControls = null;
 
     // WebXR makes a context XR-compatible before creating a layer. This runtime
     // renders through a normal canvas, so the promise can resolve immediately.
@@ -64,169 +63,6 @@
         } };
     }
 
-    function formatTime(seconds) {
-        if (!Number.isFinite(seconds)) return '--:--';
-        const value = Math.max(0, Math.floor(seconds));
-        return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0');
-    }
-
-    function makeControlButton(label, description) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = label;
-        button.setAttribute('aria-label', description);
-        return button;
-    }
-
-    function updateVideoControls() {
-        const controls = videoControls;
-        if (!controls || !controls.video) return;
-        const video = controls.video;
-        const time = formatTime(video.currentTime) + ' / ' + formatTime(video.duration);
-        const toggle = video.paused ? '播放' : '暂停';
-        const mute = video.muted ? '打开声音' : '静音';
-        const seekable = Number.isFinite(video.duration) && video.seekable.length > 0
-            && !video.seeking;
-        for (const bar of controls.bars) {
-            if (bar.time.textContent !== time) bar.time.textContent = time;
-            if (bar.toggle.textContent !== toggle) bar.toggle.textContent = toggle;
-            if (bar.mute.textContent !== mute) bar.mute.textContent = mute;
-            bar.rewind.disabled = !seekable;
-            bar.forward.disabled = !seekable;
-            bar.toggle.disabled = !video;
-            bar.mute.disabled = !video;
-        }
-    }
-
-    function seekVideo(video, offset) {
-        if (!video || video.seeking || !Number.isFinite(video.duration)
-                || video.seekable.length === 0) return;
-        const from = video.currentTime;
-        video.currentTime = Math.min(video.duration, Math.max(0, from + offset));
-        updateVideoControls();
-    }
-
-    function createVideoControlBar(video, controls, interactive, left) {
-        const bar = document.createElement('div');
-        bar.className = 'xrdesk-video-controls';
-        bar.style.left = left;
-        bar.style.pointerEvents = interactive ? 'auto' : 'none';
-        bar.style.maxWidth = left === '50%' ? 'calc(100% - 24px)' : 'calc(50% - 24px)';
-        if (!interactive) {
-            bar.inert = true;
-            bar.setAttribute('aria-hidden', 'true');
-        }
-
-        const time = document.createElement('output');
-        time.className = 'xrdesk-video-time';
-        const actions = document.createElement('div');
-        actions.className = 'xrdesk-video-actions';
-        const rewind = makeControlButton('−15 秒', '后退 15 秒');
-        const toggle = makeControlButton('暂停', '播放或暂停');
-        const forward = makeControlButton('+15 秒', '前进 15 秒');
-        const mute = makeControlButton('静音', '打开或关闭声音');
-        const exit = makeControlButton('退出 VR', '退出 VR');
-        actions.append(rewind, toggle, forward, mute, exit);
-        bar.append(time, actions);
-        (document.body || document.documentElement).appendChild(bar);
-
-        const refs = { bar, time, toggle, rewind, forward, mute };
-        if (interactive) {
-            const bind = (element, action) => element.addEventListener('click', event => {
-                event.preventDefault();
-                event.stopPropagation();
-                action();
-            });
-            bind(rewind, () => seekVideo(video, -15));
-            bind(forward, () => seekVideo(video, 15));
-            bind(toggle, () => {
-                if (video.paused) video.play().catch(() => {});
-                else video.pause();
-                updateVideoControls();
-            });
-            bind(mute, () => {
-                video.muted = !video.muted;
-                updateVideoControls();
-            });
-            bind(exit, () => controls.session.end());
-        }
-        return refs;
-    }
-
-    function disposeVideoControls() {
-        const controls = videoControls;
-        videoControls = null;
-        if (!controls) return;
-        if (controls.observer) controls.observer.disconnect();
-        for (const [target, event, listener] of controls.listeners) {
-            target.removeEventListener(event, listener);
-        }
-        for (const refs of controls.bars) refs.bar.remove();
-        if (controls.style) controls.style.remove();
-    }
-
-    function installVideoControls(session) {
-        if (!window.xrDeskDisplay || videoControls) return;
-        const style = document.createElement('style');
-        style.textContent = `
-            .xrdesk-video-controls {
-                position: fixed; bottom: 18px; transform: translateX(-50%);
-                z-index: 2147483647; box-sizing: border-box; width: max-content;
-                padding: 8px 12px; text-align: center; color: #f2f7fc;
-                background: rgba(16, 27, 39, .92); border: 1px solid #455d72;
-                border-radius: 18px; font: 16px/1.2 sans-serif;
-            }
-            .xrdesk-video-time { display: block; margin-bottom: 7px; color: #c7d8e8; }
-            .xrdesk-video-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
-            .xrdesk-video-actions button {
-                min-height: 48px; padding: 5px 14px; border: 1px solid transparent;
-                border-radius: 10px; background: #31475b; color: #f2f7fc; font-size: 16px;
-            }
-            .xrdesk-video-actions button:active { border-color: #8ee4d6; }
-            .xrdesk-video-actions button:disabled { opacity: .55; }
-            .xrdesk-video-actions button:nth-child(2) {
-                background: #8ee4d6; color: #102b29; font-weight: 700;
-            }
-        `;
-        (document.head || document.documentElement).appendChild(style);
-        const controls = {
-            session, video: null, bars: [], listeners: [], observer: null, style
-        };
-        videoControls = controls;
-
-        const attach = video => {
-            controls.video = video;
-            const stereo = window.xrDeskDisplay.stereo ? !!window.xrDeskDisplay.stereo() : true;
-            controls.bars.push(createVideoControlBar(
-                video, controls, true, stereo ? '25%' : '50%'));
-            if (stereo) {
-                controls.bars.push(createVideoControlBar(video, controls, false, '75%'));
-            }
-            const update = () => updateVideoControls();
-            for (const event of ['timeupdate', 'durationchange', 'loadedmetadata', 'play',
-                'pause', 'volumechange', 'seeking', 'seeked', 'ended']) {
-                video.addEventListener(event, update);
-                controls.listeners.push([video, event, update]);
-            }
-            update();
-        };
-
-        const video = document.querySelector('video');
-        if (video) {
-            attach(video);
-        } else {
-            const observer = new MutationObserver(() => {
-                const found = document.querySelector('video');
-                if (!found) return;
-                observer.disconnect();
-                controls.observer = null;
-                attach(found);
-            });
-            controls.observer = observer;
-            observer.observe(document.documentElement, { childList: true, subtree: true });
-        }
-    }
-
     class XRWebGLLayer {
         constructor(session, gl, options = {}) {
             console.log('XR Desk layer context', gl.constructor && gl.constructor.name);
@@ -281,7 +117,6 @@
                 throw new Error('XR framebuffer is incomplete');
             }
             session.layers.add(this);
-            installVideoControls(session);
         }
 
         attach(attachment, format) {
@@ -473,7 +308,6 @@
             this.spaces.clear();
             for (const layer of [...this.layers].reverse()) layer.dispose();
             this.layers.clear();
-            disposeVideoControls();
             window.xrDeskDisplay?.setImmersive(false);
             this.dispatchEvent(new Event('end'));
         }
