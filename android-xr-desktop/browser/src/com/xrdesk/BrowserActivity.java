@@ -3,6 +3,8 @@ package com.xrdesk;
 import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -14,7 +16,6 @@ import android.os.Looper;
 import android.os.Message;
 import android.text.TextUtils;
 import android.view.Gravity;
-import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -23,7 +24,6 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.text.Editable;
 import android.text.TextWatcher;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -38,6 +38,7 @@ import android.webkit.WebBackForwardList;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -58,9 +59,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class BrowserActivity extends Activity {
-    static final String LABEL = "VR 浏览器";
     static final String EXTRA_STEREO = "stereo";
-    static final String EXTRA_URL = "url";
     private static final String TAG = "XRDeskWebXR";
     private static final String ORIGIN = "https://xrdesk.local";
     private static final String VIDEO =
@@ -90,6 +89,10 @@ public final class BrowserActivity extends Activity {
     private LinearLayout tabRow;
     private boolean externalImmersive;
     private BrowserTab immersiveTab;
+    private WebView presentationView;
+    private JavaScriptReplyProxy presentationReply;
+    private boolean waitingForStereo;
+    private final Runnable completePresentation = this::completePresentation;
     private FrameLayout externalOverlay;
     private String externalRuntimeSource;
     private final ArrayList<BrowserTab> tabs = new ArrayList<>();
@@ -105,10 +108,7 @@ public final class BrowserActivity extends Activity {
         WebView external;
         View externalContainer;
         WebView active;
-        ImageView mirror;
-        Bitmap visibleCopy;
-        Bitmap nextCopy;
-        boolean copying;
+        StereoWebViewLayout stereoPage;
         boolean destroyed;
         int bundledZoom = 100;
         float externalBaseScale;
@@ -125,19 +125,12 @@ public final class BrowserActivity extends Activity {
     private final ArrayList<TextView> findResults = new ArrayList<>();
     private final ArrayList<Button> findNavigation = new ArrayList<>();
     private WebView findView;
-    private final Runnable copyRightEye = new Runnable() {
-        @Override
-        public void run() {
-            updateRightEye();
-        }
-    };
-    private MainActivity controls;
-    private UsbImuPoseSource imu;
+    private volatile BrowserControlsActivity controls;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        controls = WorkspaceSession.get(this).controls;
+        controls = BrowserControlsActivity.active;
         if (controls == null || !controls.attachVrBrowser(this)) {
             finishAndRemoveTask();
             return;
@@ -148,7 +141,7 @@ public final class BrowserActivity extends Activity {
         root.setBackgroundColor(0xff122034);
         LinearLayout toolbar = new LinearLayout(this);
         toolbarRow = toolbar;
-        for (int eye = 0; eye < (stereo ? 2 : 1); eye++) addToolbar(toolbar, eye == 0);
+        addToolbar(toolbar, true);
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(56)));
         tabRow = new LinearLayout(this);
         for (int eye = 0; eye < toolbars.size(); eye++) {
@@ -163,6 +156,7 @@ public final class BrowserActivity extends Activity {
         bookmarkRow = new LinearLayout(this);
         for (int eye = 0; eye < toolbars.size(); eye++) addBookmarkBar(eye == 0);
         root.addView(bookmarkRow, new LinearLayout.LayoutParams(-1, dp(44)));
+        migratePreferences();
         loadBookmarks();
         renderBookmarks();
         loadRecentVisits();
@@ -180,17 +174,24 @@ public final class BrowserActivity extends Activity {
                 return insets;
             }
         });
-        imu = new UsbImuPoseSource(this);
-        String initialUrl = getIntent().getStringExtra(EXTRA_URL);
-        openNewTab(initialUrl == null ? HOME : initialUrl);
+        getWindow().getDecorView().getOverlay().add(pointer);
+        getWindow().getDecorView().post(() -> aimPointer(0, 0));
+        String initialUrl = controls.takeInitialAddress();
+        Bundle parkedPage = controls.takeParkedPage();
+        if (!restoreParkedPage(parkedPage)) {
+            openNewTab(initialUrl == null ? HOME : initialUrl);
+        } else if (initialUrl != null) {
+            openAddress(initialUrl);
+        }
     }
 
     private void createBundledView(BrowserTab owner) {
-        owner.web = new WebView(this);
+        owner.web = new BrowserWebView();
         owner.page.addView(owner.web, new FrameLayout.LayoutParams(-1, -1));
         owner.active = owner.web;
         useDesktopUserAgent(owner.web);
-        owner.web.addJavascriptInterface(HeadPoseBridge.INSTANCE, "xrDeskPose");
+        owner.web.addJavascriptInterface(poseBridge, "xrDeskPose");
+        installDisplayBridge(owner, owner.web, ORIGIN);
         owner.web.getSettings().setJavaScriptEnabled(true);
         owner.web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         owner.web.getSettings().setAllowFileAccess(false);
@@ -262,24 +263,79 @@ public final class BrowserActivity extends Activity {
         });
     }
 
-    private boolean openNewTab(String url) {
-        if (tabs.size() == TAB_LIMIT) return false;
+    private BrowserTab addTab() {
         BrowserTab item = new BrowserTab();
         createBundledView(item);
         tabs.add(item);
         contents.addView(item.page, new FrameLayout.LayoutParams(-1, -1));
-        selectTab(item);
+        item.page.setVisibility(View.GONE);
+        return item;
+    }
+
+    private boolean openNewTab(String url) {
+        if (tabs.size() == TAB_LIMIT) return false;
+        selectTab(addTab());
         openPageInBrowser(url, false);
         return true;
     }
 
+    Bundle saveParkedPage() {
+        if (tab == null) return null;
+        Bundle saved = new Bundle();
+        ArrayList<Bundle> pages = new ArrayList<>();
+        for (BrowserTab item : tabs) {
+            Bundle page = new Bundle();
+            page.putStringArrayList("history", new ArrayList<>(item.history));
+            page.putInt("index", item.historyIndex);
+            String url = item.active.getUrl();
+            if (url == null) url = item.active.getOriginalUrl();
+            page.putString("url", url == null ? item.address() : url);
+            Bundle nativeState = new Bundle();
+            if (item.active.saveState(nativeState) != null) page.putBundle("web", nativeState);
+            pages.add(page);
+        }
+        saved.putParcelableArrayList("pages", pages);
+        saved.putInt("selected", tabs.indexOf(tab));
+        return saved;
+    }
+
+    private boolean restoreParkedPage(Bundle saved) {
+        if (saved == null) return false;
+        ArrayList<Bundle> pages = saved.getParcelableArrayList("pages");
+        if (pages == null || pages.isEmpty()) return false;
+        // Some Android displays destroy their tasks when the connection changes.
+        for (Bundle page : pages) {
+            BrowserTab item = addTab();
+            item.history.addAll(page.getStringArrayList("history"));
+            item.historyIndex = page.getInt("index");
+            String url = page.getString("url");
+            if (!isPage(url)) {
+                item.active = externalView(item);
+                item.web.setVisibility(View.GONE);
+            }
+            Bundle nativeState = page.getBundle("web");
+            if (nativeState == null || item.active.restoreState(nativeState) == null) {
+                item.active.loadUrl(url);
+            }
+        }
+        selectTab(tabs.get(saved.getInt("selected")));
+        return true;
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (controls != null) controls.browserRelaunched(this);
+    }
+
     private void selectTab(BrowserTab selected) {
         if (selected == tab) return;
-        exitExternalImmersive();
+        endPagePresentation();
         closeLinkMenu();
         closeFind();
         closeHistoryPanel();
-        controls.browserInputInvalidated(this);
+        invalidatePhoneInput();
         if (tab != null) {
             if (tab.active == tab.web) tab.web.evaluateJavascript("window.xrDeskEndSession?.()", null);
             tab.active.onPause();
@@ -292,13 +348,11 @@ public final class BrowserActivity extends Activity {
         if (resumed) tab.active.onResume();
         updateToolbar();
         renderTabs();
-        ui.removeCallbacks(copyRightEye);
-        ui.post(copyRightEye);
     }
 
     private void closeTab(BrowserTab item) {
         if (tabs.size() == 1) return;
-        exitExternalImmersive();
+        endPagePresentation();
         int index = tabs.indexOf(item);
         if (index < 0) return;
         tabs.remove(index);
@@ -392,7 +446,7 @@ public final class BrowserActivity extends Activity {
         addButton(bar, "回正", "回正", interactive, new Runnable() {
             @Override
             public void run() {
-                HeadPoseBridge.INSTANCE.recenter();
+                controls.recenter();
             }
         }, dp(64));
         if (!interactive) bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -403,9 +457,12 @@ public final class BrowserActivity extends Activity {
         EditText field = new EditText(this);
         field.setContentDescription("输入网址");
         field.setSingleLine(true);
+        field.setShowSoftInputOnFocus(false);
         field.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
         field.setTextSize(14);
         field.setTextColor(0xfff1f7ff);
         field.setBackground(toolbarSurface(0xff243d57, 0xff49617b));
@@ -467,35 +524,43 @@ public final class BrowserActivity extends Activity {
         return addressHasFocus() || (findView != null && findInputs.get(0).isFocused());
     }
 
-    void showOriginalKeyboard() {
-        final View editor = getCurrentFocus();
-        if (editor == null) return;
-        final android.view.inputmethod.InputMethodManager keyboard =
-                getSystemService(android.view.inputmethod.InputMethodManager.class);
-        if (Build.VERSION.SDK_INT < 36) {
-            keyboard.showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-            return;
+    private boolean keyboardRequested;
+
+    private final class BrowserWebView extends WebView {
+        BrowserWebView() { super(BrowserActivity.this); }
+
+        @Override public android.view.inputmethod.InputConnection onCreateInputConnection(
+                android.view.inputmethod.EditorInfo info) {
+            if (!keyboardRequested) return null;
+            android.view.inputmethod.InputConnection connection = super.onCreateInputConnection(info);
+            info.imeOptions |= android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN;
+            return connection;
         }
-        // Android 16 caches the editor's automatic IME request, which the system rejected
-        // while the accessibility service was deferring the keyboard. Clear that request
-        // before asking again, or the second show is treated as a duplicate and cancelled.
-        WindowInsets insets = editor.getRootWindowInsets();
-        if (insets != null && insets.isVisible(WindowInsets.Type.ime())) {
-            keyboard.showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-            return;
-        }
-        android.view.WindowInsetsController controller = editor.getWindowInsetsController();
-        if (controller != null) controller.hide(WindowInsets.Type.ime());
-        ui.postDelayed(new Runnable() {
-            @Override public void run() {
-                View current = getCurrentFocus();
-                if (current == null) current = editor;
-                Log.i(TAG, "Renewed the deferred browser IME request");
-                keyboard.showSoftInput(current,
-                        android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-            }
-        }, 180);
     }
+
+    private void showOriginalKeyboard() {
+        View editor = getCurrentFocus();
+        if (editor == null) return;
+        keyboardRequested = true;
+        android.view.inputmethod.InputMethodManager ime =
+                getSystemService(android.view.inputmethod.InputMethodManager.class);
+        ime.restartInput(editor);
+        ime.showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    boolean hideOriginalKeyboard() {
+        if (!keyboardRequested) return false;
+        keyboardRequested = false;
+        View editor = getCurrentFocus();
+        if (editor != null) {
+            android.view.inputmethod.InputMethodManager ime =
+                    getSystemService(android.view.inputmethod.InputMethodManager.class);
+            ime.hideSoftInputFromWindow(editor.getWindowToken(), 0);
+        }
+        return true;
+    }
+
 
     private Button addButton(LinearLayout bar, String text, String label, boolean interactive,
                              Runnable action, int width) {
@@ -658,6 +723,7 @@ public final class BrowserActivity extends Activity {
             field.setBackground(toolbarSurface(0xff243d57, 0xff49617b));
             field.setPadding(dp(12), 0, dp(12), 0);
             field.setSingleLine(true);
+        field.setShowSoftInputOnFocus(false);
             field.setFocusable(interactive);
             field.setClickable(interactive);
             field.setCursorVisible(interactive);
@@ -691,7 +757,7 @@ public final class BrowserActivity extends Activity {
     private void openFind() {
         closeLinkMenu();
         closeHistoryPanel();
-        controls.browserInputInvalidated(this);
+        invalidatePhoneInput();
         WebView view = tab.active;
         findView = view;
         view.setFindListener(new WebView.FindListener() {
@@ -732,13 +798,13 @@ public final class BrowserActivity extends Activity {
         boolean editorFocused = findInputs.get(0).isFocused();
         findRow.setVisibility(View.GONE);
         if (editorFocused) view.requestFocus();
-        controls.browserInputInvalidated(this);
+        invalidatePhoneInput();
     }
 
     private void pageStarted() {
-        exitExternalImmersive();
+        endPagePresentation();
         closeLinkMenu();
-        if (findView == null) controls.browserInputInvalidated(this);
+        if (findView == null) invalidatePhoneInput();
         else closeFind();
     }
 
@@ -802,7 +868,7 @@ public final class BrowserActivity extends Activity {
         closeLinkMenu();
         closeFind();
         closeHistoryPanel();
-        controls.browserInputInvalidated(this);
+        invalidatePhoneInput();
         historyPanel = new LinearLayout(this);
         historyPanel.setBackgroundColor(0xff122034);
         historyPanel.setClickable(true);
@@ -916,7 +982,7 @@ public final class BrowserActivity extends Activity {
     private void recordVisit(BrowserTab owner, WebView view, String url, boolean reload) {
         if (owner.destroyed || view != owner.active || url == null || !isHttps(url)) return;
         rememberVisit(url);
-        if (owner == tab && !url.equals(owner.address())) controls.browserInputInvalidated(this);
+        if (owner == tab && !url.equals(owner.address())) invalidatePhoneInput();
         if (owner.restoringHistory && owner.historyIndex >= 0) {
             owner.history.set(owner.historyIndex, url);
             owner.restoringHistory = false;
@@ -942,11 +1008,11 @@ public final class BrowserActivity extends Activity {
     }
 
     private void openPageInBrowser(String url, boolean fromHistory) {
-        exitExternalImmersive();
+        endPagePresentation();
         closeLinkMenu();
         closeFind();
         closeHistoryPanel();
-        controls.browserInputInvalidated(this);
+        invalidatePhoneInput();
         WebView destination = isPage(url) ? tab.web : externalView(tab);
         WebView previous = tab.active;
         if (previous == tab.web) tab.web.evaluateJavascript("window.xrDeskEndSession?.()", null);
@@ -956,11 +1022,6 @@ public final class BrowserActivity extends Activity {
             tab.active = destination;
             (tab.active == tab.web ? tab.web : tab.externalContainer).setVisibility(View.VISIBLE);
             if (resumed) tab.active.onResume();
-            if (tab.mirror != null) {
-                tab.mirror.setImageDrawable(null);
-                ui.removeCallbacks(copyRightEye);
-                ui.post(copyRightEye);
-            }
         }
 
         if (fromHistory) {
@@ -986,7 +1047,7 @@ public final class BrowserActivity extends Activity {
         if (owner.external != null) return owner.external;
         // Public pages get a read-only pose bridge and the same minimal WebXR runtime
         // as the bundled pages. Only the layout and eye output differ.
-        owner.external = new WebView(this);
+        owner.external = new BrowserWebView();
         useDesktopUserAgent(owner.external);
         owner.external.getSettings().setUseWideViewPort(true);
         owner.external.getSettings().setLoadWithOverviewMode(true);
@@ -994,8 +1055,8 @@ public final class BrowserActivity extends Activity {
         owner.external.getSettings().setDomStorageEnabled(true);
         owner.external.getSettings().setAllowFileAccess(false);
         owner.external.getSettings().setAllowContentAccess(false);
-        owner.external.addJavascriptInterface(HeadPoseBridge.INSTANCE, "xrDeskPose");
-        owner.external.addJavascriptInterface(new ExternalXrDisplay(owner), "xrDeskDisplay");
+        owner.external.addJavascriptInterface(poseBridge, "xrDeskPose");
+        installDisplayBridge(owner, owner.external, "*");
         installExternalRuntime(owner);
         addLinkLongPress(owner, owner.external);
         owner.external.setWebViewClient(new WebViewClient() {
@@ -1034,18 +1095,9 @@ public final class BrowserActivity extends Activity {
                 return true;
             }
         });
-        if (stereo) {
-            LinearLayout eyes = new LinearLayout(this);
-            eyes.addView(owner.external, new LinearLayout.LayoutParams(0, -1, 1));
-            owner.mirror = new ImageView(this);
-            owner.mirror.setScaleType(ImageView.ScaleType.FIT_XY);
-            owner.mirror.setBackgroundColor(0xff122034);
-            owner.mirror.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            eyes.addView(owner.mirror, new LinearLayout.LayoutParams(0, -1, 1));
-            owner.externalContainer = eyes;
-        } else {
-            owner.externalContainer = owner.external;
-        }
+        owner.stereoPage = new StereoWebViewLayout(this, owner.external);
+        owner.stereoPage.setImmersive(!stereo);
+        owner.externalContainer = owner.stereoPage;
         owner.page.addView(owner.externalContainer, new FrameLayout.LayoutParams(-1, -1));
         return owner.external;
     }
@@ -1075,23 +1127,88 @@ public final class BrowserActivity extends Activity {
         return externalRuntimeSource;
     }
 
-    private final class ExternalXrDisplay {
-        private final BrowserTab owner;
+    private void installDisplayBridge(BrowserTab owner, WebView view, String origin) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        WebViewCompat.addWebMessageListener(view, "xrDeskDisplay", Collections.singleton(origin),
+                (source, message, sourceOrigin, mainFrame, reply) -> {
+                    if (!mainFrame || !"https".equals(sourceOrigin.getScheme())
+                            || message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING) return;
+                    String operation = message.getData();
+                    if ("exit".equals(operation)) {
+                        if (source == presentationView && reply.equals(presentationReply)) stopPresentation();
+                    } else if ("enter".equals(operation)) {
+                        if (!resumed || owner != tab || source != owner.active || presentationView != null) {
+                            reply.postMessage("当前网页无法开启双目模式");
+                            return;
+                        }
+                        presentationView = source;
+                        presentationReply = reply;
+                        waitingForStereo = true;
+                        controls.requestStereo(true);
+                        schedulePresentation();
+                    }
+                });
+    }
 
-        ExternalXrDisplay(BrowserTab owner) {
-            this.owner = owner;
+    void displayModeChanged(boolean stereo) {
+        this.stereo = stereo;
+        for (BrowserTab item : tabs) {
+            if (item.stereoPage != null) item.stereoPage.setImmersive(!stereo || externalImmersive);
         }
+        View decor = getWindow().getDecorView();
+        decor.requestLayout();
+        pointer.invalidateSelf();
+        Log.i(TAG, "Browser window mode stereo=" + stereo + " display="
+                + (getDisplay() == null ? -1 : getDisplay().getDisplayId())
+                + " bounds=" + decor.getWidth() + "x" + decor.getHeight());
+        schedulePresentation();
+    }
 
-        @android.webkit.JavascriptInterface
-        public void setImmersive(final boolean immersive) {
-            ui.post(new Runnable() {
-                @Override public void run() {
-                    if (immersive) enterExternalImmersive(owner);
-                    else if (immersiveTab == owner) exitExternalImmersive();
-                }
-            });
+    void displayModeUnavailable(String reason) {
+        if (!waitingForStereo && presentationView != null) {
+            presentationView.evaluateJavascript("window.xrDeskEndSession?.()", null);
         }
+        stopPresentation(reason);
+    }
 
+    private void schedulePresentation() {
+        ui.removeCallbacks(completePresentation);
+        if (waitingForStereo && stereo && resumed) ui.post(completePresentation);
+    }
+
+    private void completePresentation() {
+        if (!waitingForStereo || !stereo || !resumed) return;
+        View decor = getWindow().getDecorView();
+        if (decor.getHeight() == 0 || decor.getWidth() < 3 * decor.getHeight()) {
+            ui.postDelayed(completePresentation, 32);
+            return;
+        }
+        waitingForStereo = false;
+        if (presentationView == tab.external) enterExternalImmersive(tab);
+        else setBrowserChromeVisible(false);
+        presentationReply.postMessage("ready");
+    }
+
+    private void stopPresentation() {
+        stopPresentation("双目请求已取消");
+    }
+
+    private void stopPresentation(String reason) {
+        if (presentationView == null) return;
+        if (waitingForStereo) presentationReply.postMessage(reason);
+        waitingForStereo = false;
+        presentationView = null;
+        presentationReply = null;
+        ui.removeCallbacks(completePresentation);
+        if (externalImmersive) exitExternalImmersive();
+        else setBrowserChromeVisible(true);
+        controls.requestStereo(false);
+    }
+
+    private void endPagePresentation() {
+        if (presentationView == null) return;
+        presentationView.evaluateJavascript("window.xrDeskEndSession?.()", null);
+        stopPresentation();
     }
 
     private void enterExternalImmersive(BrowserTab owner) {
@@ -1104,12 +1221,9 @@ public final class BrowserActivity extends Activity {
         closeLinkMenu();
         closeFind();
         closeHistoryPanel();
-        if (owner.mirror != null) owner.mirror.setVisibility(View.GONE);
-        toolbarRow.setVisibility(View.GONE);
-        tabRow.setVisibility(View.GONE);
-        bookmarkRow.setVisibility(View.GONE);
-        findRow.setVisibility(View.GONE);
-        controls.browserInputInvalidated(this);
+        if (owner.stereoPage != null) owner.stereoPage.setImmersive(true);
+        setBrowserChromeVisible(false);
+        invalidatePhoneInput();
         showExternalOverlay();
         Log.i(TAG, "External XR session started");
     }
@@ -1120,19 +1234,19 @@ public final class BrowserActivity extends Activity {
         externalImmersive = false;
         immersiveTab = null;
         hideExternalOverlay();
-        toolbarRow.setVisibility(View.VISIBLE);
-        tabRow.setVisibility(View.VISIBLE);
-        bookmarkRow.setVisibility(bookmarks.isEmpty() ? View.GONE : View.VISIBLE);
-        findRow.setVisibility(View.GONE);
-        if (owner != null && !owner.destroyed && owner.mirror != null) {
-            owner.mirror.setVisibility(View.VISIBLE);
-            owner.mirror.setImageDrawable(null);
-            if (owner == tab && owner.active == owner.external && resumed) {
-                ui.removeCallbacks(copyRightEye);
-                ui.post(copyRightEye);
-            }
+        setBrowserChromeVisible(true);
+        if (owner != null && !owner.destroyed && owner.stereoPage != null) {
+            owner.stereoPage.setImmersive(!stereo);
         }
         Log.i(TAG, "External XR session ended");
+    }
+
+    private void setBrowserChromeVisible(boolean visible) {
+        int visibility = visible ? View.VISIBLE : View.GONE;
+        toolbarRow.setVisibility(visibility);
+        tabRow.setVisibility(visibility);
+        bookmarkRow.setVisibility(visible && !bookmarks.isEmpty() ? View.VISIBLE : View.GONE);
+        findRow.setVisibility(View.GONE);
     }
 
     private void showExternalOverlay() {
@@ -1204,7 +1318,7 @@ public final class BrowserActivity extends Activity {
         Button recenter = externalOverlayButton("角度居中", 0xff73d3c8, 0xff102b29,
                 interactive, new Runnable() {
                     @Override public void run() {
-                        HeadPoseBridge.INSTANCE.recenter();
+                        controls.recenter();
                     }
                 });
         Button exit = externalOverlayButton("退出 VR", 0xff4a2f35, 0xffffd6d6,
@@ -1261,17 +1375,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void endExternalSession() {
-        final BrowserTab owner = immersiveTab;
-        if (owner != null && !owner.destroyed && owner.external != null) {
-            owner.external.evaluateJavascript("window.xrDeskEndSession?.()", null);
-        }
-        ui.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (externalImmersive && (owner == null || immersiveTab == owner)) {
-                    exitExternalImmersive();
-                }
-            }
-        }, 400);
+        endPagePresentation();
     }
 
     private static void useDesktopUserAgent(WebView view) {
@@ -1316,7 +1420,7 @@ public final class BrowserActivity extends Activity {
         closeLinkMenu();
         closeHistoryPanel();
         closeFind();
-        controls.browserInputInvalidated(this);
+        invalidatePhoneInput();
         linkMenu = new LinearLayout(this);
         linkMenu.setBackgroundColor(0x99000000);
         linkMenu.setOnClickListener(new View.OnClickListener() {
@@ -1418,6 +1522,36 @@ public final class BrowserActivity extends Activity {
                     && TextUtils.equals(url, view.getUrl()) && !isFinishing();
         }
 
+        private String textTarget() {
+            return "const t=window.__xrDeskTextField;const f=t?.field;"
+                    + "if (!f || t.token!==" + JSONObject.quote(token)
+                    + " || !f.isConnected || f.disabled || f.readOnly || "
+                    + "!(f instanceof HTMLTextAreaElement || (f instanceof HTMLInputElement"
+                    + " && /^(text|search|email|url|tel)$/.test(f.type)))) return null;";
+        }
+
+        void readText(java.util.function.Consumer<String> result) {
+            if (!isCurrentPage()) return;
+            view.evaluateJavascript("(()=>{" + textTarget() + "return f.value})()", encoded -> {
+                if (!isCurrentPage()) return;
+                try {
+                    Object value = new org.json.JSONTokener(encoded).nextValue();
+                    result.accept(value instanceof String ? (String) value : null);
+                } catch (org.json.JSONException ignored) {
+                    result.accept(null);
+                }
+            });
+        }
+
+        void writeText(String value) {
+            if (!isCurrentPage()) return;
+            view.evaluateJavascript("(()=>{" + textTarget() + "const v=" + JSONObject.quote(value)
+                    + ";const p=f instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;"
+                    + "Object.getOwnPropertyDescriptor(p,'value').set.call(f,v);"
+                    + "f.dispatchEvent(new Event('input',{bubbles:true}));"
+                    + "f.dispatchEvent(new Event('change',{bubbles:true}));})()", null);
+        }
+
         void checkFocus(ValueCallback<String> result) {
             if (!isCurrentPage()) {
                 result.onReceiveValue("false");
@@ -1429,41 +1563,301 @@ public final class BrowserActivity extends Activity {
         }
     }
 
-    private void updateRightEye() {
+    private final Object poseBridge = new Object() {
+        @android.webkit.JavascriptInterface public String displayProfile() {
+            return controls == null ? "null" : controls.profile();
+        }
+
+        @android.webkit.JavascriptInterface public String read() {
+            return controls == null ? "null" : controls.pose();
+        }
+    };
+
+    private void migratePreferences() {
+        android.content.SharedPreferences current = getPreferences(MODE_PRIVATE);
+        if (current.getBoolean("desk-migrated", false)) return;
+        try {
+            Bundle old = getContentResolver().call(android.net.Uri.parse("content://com.xrdesk.browser.migration"),
+                    "browserPreferences", null, null);
+            if (old == null) return;
+            android.content.SharedPreferences.Editor editor = current.edit().putBoolean("desk-migrated", true);
+            for (String key : new String[] {BOOKMARKS_KEY, RECENT_VISITS_KEY}) {
+                if (!current.contains(key)) editor.putString(key, old.getString(key, "[]"));
+            }
+            editor.apply();
+        } catch (IllegalArgumentException | SecurityException ignored) {
+            // The independent browser can run without Desk installed.
+        }
+    }
+
+    private float pointerX, pointerY, scrollX, scrollY;
+    private long scrollStart;
+    private long editorGeneration;
+    private final Paint pointerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.drawable.Drawable pointer = new android.graphics.drawable.Drawable() {
+        @Override public void draw(Canvas canvas) {
+            drawPointer(canvas, pointerX, pointerY, stereo ? eyeWidth() : 0);
+        }
+
+        @Override public void setAlpha(int alpha) { pointerPaint.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) { pointerPaint.setColorFilter(filter); }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    };
+
+    private void drawPointer(Canvas canvas, float x, float y, int eyeOffset) {
+        pointerPaint.setColor(0xff101820);
+        canvas.drawCircle(x, y, 9, pointerPaint);
+        if (eyeOffset != 0) canvas.drawCircle(x + eyeOffset, y, 9, pointerPaint);
+        pointerPaint.setColor(0xff9ce9ff);
+        canvas.drawCircle(x, y, 6, pointerPaint);
+        if (eyeOffset != 0) canvas.drawCircle(x + eyeOffset, y, 6, pointerPaint);
+    }
+
+    private int eyeWidth() {
+        return getWindow().getDecorView().getWidth() / (stereo ? 2 : 1);
+    }
+
+    void movePointerTo(float x, float y) {
+        View decor = getWindow().getDecorView();
+        pointerX = Math.max(0, Math.min(x, eyeWidth() - 1));
+        pointerY = Math.max(0, Math.min(y, decor.getHeight() - 1));
+        pointer.setBounds(0, 0, decor.getWidth(), decor.getHeight());
+        pointer.invalidateSelf();
+    }
+
+    void aimPointer(float x, float y) {
+        movePointerTo((x + 1) * eyeWidth() / 2,
+                (y + 1) * getWindow().getDecorView().getHeight() / 2);
+    }
+
+    void movePointer(float x, float y) {
+        float scale = 1.65f * getResources().getDisplayMetrics().density;
+        movePointerTo(pointerX + x * scale, pointerY + y * scale);
+    }
+
+    private void sendTouch(long started, int action, float x, float y) {
+        if (!resumed) return;
+        android.view.MotionEvent event = android.view.MotionEvent.obtain(started,
+                android.os.SystemClock.uptimeMillis(), action, x, y, 0);
+        try {
+            event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            dispatchTouchEvent(event);
+        } finally {
+            event.recycle();
+        }
+    }
+
+    void clickPointer() {
+        if (!resumed) return;
+        float x = pointerX;
+        float y = pointerY;
+        long generation = ++editorGeneration;
+        long now = android.os.SystemClock.uptimeMillis();
+        sendTouch(now, android.view.MotionEvent.ACTION_DOWN, x, y);
+        sendTouch(now, android.view.MotionEvent.ACTION_UP, x, y);
+        getWindow().getDecorView().postDelayed(() -> {
+            if (generation != editorGeneration || !resumed) return;
+            if (toolbarEditorAt(x, y) && toolbarEditorHasFocus()) {
+                controls.inputAvailable(true);
+            } else {
+                findWebTextField(x, y, field -> {
+                    if (generation == editorGeneration) {
+                        phoneField = field;
+                        controls.inputAvailable(field != null);
+                    }
+                });
+            }
+        }, 100);
+    }
+
+    void startScroll() {
+        endScroll();
+        scrollStart = android.os.SystemClock.uptimeMillis();
+        scrollX = pointerX;
+        scrollY = pointerY;
+        sendTouch(scrollStart, android.view.MotionEvent.ACTION_DOWN, scrollX, scrollY);
+    }
+
+    void scrollPointer(float x, float y) {
+        if (scrollStart == 0) return;
+        scrollX += x * 2;
+        scrollY += y * 2;
+        sendTouch(scrollStart, android.view.MotionEvent.ACTION_MOVE, scrollX, scrollY);
+    }
+
+    void dragPointer() {
+        if (scrollStart == 0) return;
+        scrollX = pointerX;
+        scrollY = pointerY;
+        sendTouch(scrollStart, android.view.MotionEvent.ACTION_MOVE, scrollX, scrollY);
+    }
+
+    void endScroll() {
+        if (scrollStart == 0) return;
+        sendTouch(scrollStart, android.view.MotionEvent.ACTION_UP, scrollX, scrollY);
+        scrollStart = 0;
+    }
+
+    private void invalidatePhoneInput() {
+        editorGeneration++;
+        hideOriginalKeyboard();
+        phoneField = null;
+        controls.browserInputInvalidated(this);
+    }
+
+    private WebTextField phoneField;
+
+    void requestTextInput() {
+        View focus = getCurrentFocus();
+        if (toolbarEditorHasFocus() && focus instanceof EditText) {
+            EditText editor = (EditText) focus;
+            long generation = editorGeneration;
+            BrowserTab owner = tab;
+            showOriginalKeyboard();
+            controls.fallbackIfImeHidden(() -> {
+                if (owner != tab || generation != editorGeneration || !editor.isAttachedToWindow()) return;
+                controls.editOnPhone(editor.getText().toString(), value -> {
+                    if (owner != tab || generation != editorGeneration || !editor.isAttachedToWindow()) return;
+                    if (editor == addressField) {
+                        if (!openAddress(value)) editor.setError("请输入有效的 HTTPS 网址");
+                    } else {
+                        editor.setText(value);
+                        editor.setSelection(editor.length());
+                    }
+                });
+            });
+        } else if (phoneField != null) {
+            WebTextField field = phoneField;
+            long generation = editorGeneration;
+            field.checkFocus(focused -> {
+                if (!"true".equals(focused) || generation != editorGeneration) return;
+                showOriginalKeyboard();
+                controls.fallbackIfImeHidden(() -> field.readText(value -> {
+                    if (value != null && generation == editorGeneration) {
+                        controls.editOnPhone(value, text -> {
+                            if (generation == editorGeneration) field.writeText(text);
+                        });
+                    }
+                }));
+            });
+        }
+    }
+
+    // A page may keep the actual video hidden because the XR renderer uses it as a texture.
+    // Offer controls only when there is an unambiguous video in the active immersive page.
+    private static final String SELECT_EXTERNAL_VIDEO =
+            "const eligible=[...document.querySelectorAll('video')].filter(v=>!v.error && v.videoWidth>0);"
+            + "const playing=eligible.filter(v=>!v.paused && !v.ended);"
+            + "const video=playing.length===1?playing[0]:eligible.length===1?eligible[0]:null;"
+            + "if(!video)return null;";
+
+    private final Runnable mediaPoll = new Runnable() {
+        @Override public void run() {
+            if (!resumed) return;
+            BrowserTab owner = tab;
+            boolean external = externalVideoSession(owner);
+            if (external || videoPage(owner)) {
+                WebView view = external ? owner.external : owner.web;
+                String script = external ? "(()=>{" + SELECT_EXTERNAL_VIDEO
+                        + "return {paused:video.paused||video.ended,position:video.currentTime,"
+                        + "duration:Number.isFinite(video.duration)?video.duration:0,"
+                        + "seekable:video.seekable.length>0};})()"
+                        : "window.xrDeskVideo?.state() ?? null";
+                view.evaluateJavascript(script, result -> {
+                    if (!resumed || owner != tab
+                            || !(external ? externalVideoSession(owner) : videoPage(owner))) return;
+                    JSONObject state = null;
+                    if (result != null && !"null".equals(result)) {
+                        try { state = new JSONObject(result); } catch (JSONException ignored) {}
+                    }
+                    controls.videoState(state);
+                });
+            } else {
+                controls.videoState(null);
+            }
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    private boolean videoPage(BrowserTab owner) {
+        return owner != null && owner.active == owner.web && (ORIGIN + "/benchmark.html").equals(owner.web.getUrl());
+    }
+
+    private boolean externalVideoSession(BrowserTab owner) {
+        return owner != null && externalImmersive && immersiveTab == owner
+                && owner.active == owner.external && owner.external != null;
+    }
+
+    void videoCommand(String command, float value) {
         BrowserTab owner = tab;
-        if (owner == null || !resumed || owner.mirror == null || owner.active != owner.external || isFinishing()) return;
-        int width = owner.external.getWidth();
-        int height = owner.external.getHeight();
-        if (owner.copying || width == 0 || height == 0) {
-            ui.postDelayed(copyRightEye, 50);
+        if (!resumed || !Float.isFinite(value)) return;
+        if (videoPage(owner)) {
+            owner.web.evaluateJavascript("window.xrDeskVideo?.command(" + JSONObject.quote(command) + "," + value + ")", null);
             return;
         }
-        if (owner.nextCopy == null || owner.nextCopy.getWidth() != width || owner.nextCopy.getHeight() != height) {
-            owner.nextCopy = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        if (!externalVideoSession(owner)) return;
+        String operation;
+        switch (command) {
+            case "play":
+                playExternalVideo(owner);
+                return;
+            case "pause":
+                operation = "video.pause();";
+                break;
+            case "absolute":
+            case "relative":
+                String position = "relative".equals(command) ? "video.currentTime+(" + value + ")" : Float.toString(value);
+                operation = "if(video.seekable.length && Number.isFinite(video.duration))"
+                        + "video.currentTime=Math.max(0,Math.min(video.duration," + position + "));";
+                break;
+            default:
+                return;
         }
-        Bitmap target = owner.nextCopy;
-        int[] position = new int[2];
-        owner.external.getLocationInWindow(position);
-        Rect rect = new Rect(position[0], position[1], position[0] + width, position[1] + height);
-        owner.copying = true;
+        owner.external.evaluateJavascript("(()=>{" + SELECT_EXTERNAL_VIDEO + operation + "})()", null);
+    }
+
+    private void playExternalVideo(BrowserTab owner) {
+        WebView view = owner.external;
+        // Send an explicit phone playback action through WebView input so the DOM click
+        // has user activation. Evaluating video.play() directly cannot start paused media.
+        view.evaluateJavascript("(()=>{" + SELECT_EXTERNAL_VIDEO
+                + "const button=document.createElement('button');"
+                + "Object.assign(button.style,{position:'fixed',left:'10vw',top:'10vh',"
+                + "width:'16vw',height:'16vh',opacity:'0',pointerEvents:'auto',zIndex:'2147483647'});"
+                + "button.tabIndex=-1;"
+                + "button.addEventListener('click',event=>{"
+                + "event.stopPropagation();button.remove();if(!event.isTrusted)return;"
+                + "video.play().catch(error=>console.warn('XR video play rejected: '+error.name));"
+                + "},{once:true});"
+                + "document.documentElement.appendChild(button);setTimeout(()=>button.remove(),1200);"
+                + "const r=button.getBoundingClientRect(),v=window.visualViewport;"
+                + "return [(r.x+r.width/2-v.offsetLeft)/v.width,(r.y+r.height/2-v.offsetTop)/v.height];"
+                + "})()", result -> {
+            if (!resumed || owner != tab || !externalVideoSession(owner)
+                    || result == null || "null".equals(result)) return;
+            try {
+                JSONArray point = new JSONArray(result);
+                double horizontal = point.optDouble(0), vertical = point.optDouble(1);
+                if (!(horizontal > 0 && horizontal < 1 && vertical > 0 && vertical < 1)
+                        || view.getWidth() == 0 || view.getHeight() == 0) return;
+                float x = (float) horizontal * view.getWidth();
+                float y = (float) vertical * view.getHeight();
+                long time = android.os.SystemClock.uptimeMillis();
+                dispatchWebTouch(view, time, android.view.MotionEvent.ACTION_DOWN, x, y);
+                dispatchWebTouch(view, time, android.view.MotionEvent.ACTION_UP, x, y);
+            } catch (JSONException e) {
+                Log.w(TAG, "Could not locate XR media playback control", e);
+            }
+        });
+    }
+
+    private static void dispatchWebTouch(WebView view, long time, int action, float x, float y) {
+        android.view.MotionEvent touch = android.view.MotionEvent.obtain(time, time, action, x, y, 0);
         try {
-            PixelCopy.request(getWindow(), rect, target, new PixelCopy.OnPixelCopyFinishedListener() {
-                @Override
-                public void onPixelCopyFinished(int result) {
-                    owner.copying = false;
-                    if (tab != owner || owner.destroyed) return;
-                    if (result == PixelCopy.SUCCESS && owner.active == owner.external && resumed && !isFinishing()) {
-                        owner.nextCopy = owner.visibleCopy;
-                        owner.visibleCopy = target;
-                        owner.mirror.setImageBitmap(target);
-                    }
-                    ui.removeCallbacks(copyRightEye);
-                    if (resumed) ui.postDelayed(copyRightEye, 50);
-                }
-            }, ui);
-        } catch (IllegalArgumentException ignored) {
-            owner.copying = false;
-            ui.postDelayed(copyRightEye, 50);
+            touch.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            view.dispatchTouchEvent(touch);
+        } finally {
+            touch.recycle();
         }
     }
 
@@ -1481,10 +1875,6 @@ public final class BrowserActivity extends Activity {
             // This parser-blocking script runs before the original page scripts.
             String injected = html.substring(0, insertion) + "\n<script src=\"/runtime.js\"></script>"
                     + html.substring(insertion);
-            if (getIntent().getBooleanExtra(EXTRA_STEREO, false)) {
-                injected = injected.replace("<body>", "<body class=\"stereo-page\">")
-                        .replace("</body>", "<script src=\"/stereo-page.js\" defer></script></body>");
-            }
             return new ByteArrayInputStream(injected.getBytes(StandardCharsets.UTF_8));
         }
     }
@@ -1512,13 +1902,13 @@ public final class BrowserActivity extends Activity {
             closeHistoryPanel();
             return;
         }
-        if (tab.active == tab.external) {
+        if (tab.active == tab.external && presentationView != tab.external) {
             backOrDesk();
             return;
         }
         if (tab == null) return;
         BrowserTab owner = tab;
-        owner.web.evaluateJavascript("Boolean(window.xrDeskEndSession?.())", new ValueCallback<String>() {
+        owner.active.evaluateJavascript("Boolean(window.xrDeskEndSession?.())", new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String handled) {
                 if (tab != owner || isFinishing() || isDestroyed() || "true".equals(handled)) return;
@@ -1533,28 +1923,11 @@ public final class BrowserActivity extends Activity {
     }
 
     @Override
-    protected void onStart() {
-        super.onStart();
-        if (imu == null) return;
-        HeadPoseBridge.INSTANCE.attach(imu);
-        imu.start();
-    }
-
-    @Override
-    protected void onStop() {
-        if (imu != null) {
-            imu.stop();
-            HeadPoseBridge.INSTANCE.detach(imu);
-        }
-        super.onStop();
-    }
-
-    @Override
     protected void onPause() {
         resumed = false;
-        ui.removeCallbacks(copyRightEye);
+        ui.removeCallbacks(mediaPoll);
+        if (controls != null) controls.videoState(null);
         if (tab != null && tab.active != null) {
-            if (tab.active == tab.web) tab.web.evaluateJavascript("window.xrDeskEndSession?.()", null);
             tab.active.onPause();
         }
         super.onPause();
@@ -1564,25 +1937,23 @@ public final class BrowserActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (tab == null) return;
-        if (getDisplay() == null || getDisplay().getDisplayId() == android.view.Display.DEFAULT_DISPLAY) {
-            finishAndRemoveTask();
-            return;
-        }
         resumed = true;
+        ui.removeCallbacks(mediaPoll);
+        ui.post(mediaPoll);
         tab.active.onResume();
-        ui.post(copyRightEye);
+        schedulePresentation();
     }
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacks(completePresentation);
+        if (controls != null) controls.browserDestroyed(this);
         exitExternalImmersive();
         closeFind();
-        ui.removeCallbacks(copyRightEye);
         for (BrowserTab item : tabs) destroyTab(item);
         tabs.clear();
         tab = null;
         if (contents != null) setContentView(new FrameLayout(this));
-        if (controls != null) controls.browserDestroyed(this);
         super.onDestroy();
     }
 }

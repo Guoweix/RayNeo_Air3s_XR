@@ -40,7 +40,7 @@ final class GlassesDisplayMode {
                 SystemClock.sleep(150);
             }
         }
-        // A browser IMU read may still be unwinding after the activity was closed.
+        // An in-flight IMU transfer may still hold the HID interface.
         long deadline = SystemClock.uptimeMillis() + 2_000;
         do {
             UsbDeviceConnection connection = usb.openDevice(device);

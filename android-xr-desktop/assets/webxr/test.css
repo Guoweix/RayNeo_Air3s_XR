@@ -7,10 +7,6 @@ button { font: inherit; padding: 8px 16px; }
 #exit, .right-eye-exit { position: fixed; top: 12px; left: 12px; }
 
 .stereo-page { overflow: hidden; }
-.eye-page { position: fixed; top: 0; bottom: 0; width: 50%; overflow: auto; scrollbar-width: none; }
-.left-eye-page { left: 0; }
-.right-eye-page { left: 50%; pointer-events: none; }
-[data-mirror-id="scroll-test"] { margin-top: 105vh; padding-bottom: 20vh; }
 .right-eye-exit { left: calc(50% + 12px) !important; pointer-events: none; }
 
 .vr-primary {
@@ -62,3 +58,6 @@ button { font: inherit; padding: 8px 16px; }
 .video-controls #exit { position: static; }
 .stereo-page .video-controls { left: 25%; max-width: calc(50% - 24px); }
 .stereo-page .right-eye-controls { left: 75%; pointer-events: none; }
+
+#video-preview { margin-top: 16px; }
+#video-preview video { width: min(100%, 800px); }

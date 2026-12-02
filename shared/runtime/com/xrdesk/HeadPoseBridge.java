@@ -1,7 +1,5 @@
 package com.xrdesk;
 
-import android.webkit.JavascriptInterface;
-
 /** One pose selection and recenter path for both native sources. */
 final class HeadPoseBridge {
     static final HeadPoseBridge INSTANCE = new HeadPoseBridge();
@@ -28,6 +26,8 @@ final class HeadPoseBridge {
         zero = null;
     }
 
+    synchronized void clearRecenter() { zero = null; }
+
     synchronized void recenter() {
         zero = latest();
     }
@@ -42,8 +42,7 @@ final class HeadPoseBridge {
         android.util.Log.i("XRDeskImu", "source=" + source + " pose=" + read());
     }
 
-    @JavascriptInterface
-    public synchronized String read() {
+    synchronized String read() {
         HeadPoseSource.Sample sample = latest();
         if (sample == null) return "null";
         HeadPoseSource.Orientation q = sample.orientation;

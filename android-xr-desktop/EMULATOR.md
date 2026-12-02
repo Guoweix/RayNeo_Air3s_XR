@@ -31,6 +31,7 @@ avdmanager create avd -n XRDesk_API34 -d pixel_6 \
 ```bash
 bash build.sh
 adb -s emulator-5554 install -r build/app-signed.apk
+adb -s emulator-5554 install -r build/browser-signed.apk
 adb -s emulator-5554 emu multidisplay add 1 1920 1080 160 0
 adb -s emulator-5554 shell am start -n com.xrdesk/.MainActivity
 ```
@@ -74,13 +75,32 @@ bash back-helper.sh --stop -s <设备序列号>
 
 ## 浏览器和 WebXR 原型
 
+`build.sh` 用同一签名构建 Desk 和独立 VR 浏览器。浏览器可从手机图标直启，或从 Desk 应用抽屉启动。手机显示浏览器的控制面板，眼镜副屏显示网页。内置视频播放时，面板会增加播放、暂停、进度和快进快退，设置里会出现快进步长和双指轻点绑定。视频退出后，这些控件与绑定会一起撤下。
+
+在专用模拟器上验证两个 APK 共用一个设备宿主、宿主被结束后的恢复及并发启动：
+
+```bash
+bash android-xr-desktop/tests/runtime-emulator.sh
+```
+
+常规回归、视频和手机编辑框回退分别运行：
+
+```bash
+XRDESK_BROWSER_ONLY=true bash android-xr-desktop/tests/emulator.sh
+XRDESK_BROWSER_FEATURE=video bash android-xr-desktop/tests/emulator.sh
+XRDESK_BROWSER_FEATURE=fallback bash android-xr-desktop/tests/emulator.sh
+```
+
+测试日志用 `adb -s emulator-5554 logcat -s XrRuntime XRDeskWebXR` 查看。视频专项播放社区样片，需要模拟器可访问视频源。
+
+
 在仓库根目录设置上文的 Android SDK 和 JDK 环境变量，然后运行：
 
 ```bash
 XRDESK_BROWSER_ONLY=true bash android-xr-desktop/tests/emulator.sh
 ```
 
-测试从眼镜桌面的「VR 浏览器」入口启动。手机触控板依次打开本地详情页、双指滚动、点击确认按钮、双指轻点返回，再点击页面的 Enter VR。页面会在 XR 帧回调里检查左右眼视图、同一场景的像素视差和模拟姿态变化。脚本采集副屏槽位 1 的画面，然后用双指返回结束会话并确认恢复网页。页面上的 Exit VR 也可以退出会话。
+测试从眼镜桌面的「VR 浏览器」入口启动。手机触控板依次打开本地详情页、双指滚动、点击确认按钮、双指轻点返回，再点击页面的 Enter VR。页面会在 XR 帧回调里检查左右眼视图、同一场景的像素视差，以及没有 IMU 样本时姿态保持稳定。脚本采集副屏槽位 1 的画面，然后用双指返回结束会话并确认恢复网页。页面上的 Exit VR 也可以退出会话。
 
 输出都在 `android-xr-desktop/build/emulator-tests/`：
 
@@ -90,13 +110,23 @@ XRDESK_BROWSER_ONLY=true bash android-xr-desktop/tests/emulator.sh
 
 浏览器仅允许随 APK 打包的本地测试页和资源。WebView 用 HTTPS 虚拟源读取这些资源，文档最前面的同步脚本安装 WebXR。当前原型支持 WebGL2 的 `immersive-vr`，使用模拟 yaw/pitch 和固定 64 mm 瞳距。页面通过 XR layer 绘制到双目帧缓冲，运行时将帧缓冲拷贝到副屏 WebView 的画布。
 
+## 外部网页的立体视频
+
+在 XR 浏览器地址栏打开 [Immersive Web 的 Stereo Video Player](https://immersive-web.github.io/webxr-samples/stereo-video.html)，勾选 **Autoplay when VR starts** 后点 **ENTER VR**。样片是《Big Buck Bunny》，在双目影院场景里播放。可通过浮层「退出 VR」回到原网页，再点 **ENTER VR**。
+
+```bash
+XRDESK_BROWSER_FEATURE=external-video XRDESK_BROWSER_WIDTH=3840 bash android-xr-desktop/tests/emulator.sh
+```
+
+专项检查外部 HTTPS 页面发起的 WebXR 会话、VP8 解码、退出和再次进入。副屏截图中的 `external-video-playing` 和 `external-video-turned` 对应模拟头部朝向为零和转头约 30° 的画面。
+
 ## M4a 头部姿态回归
 
 ```bash
 XRDESK_IMU_CHECKS=true bash tests/emulator.sh
 ```
 
-测试进入浏览器的本地 WebXR 页面，通过与真机完全相同的只读 `xrDeskPose.read()` 桥接注入姿态。页面检查左右眼视图矩阵都对应 yaw +30°、pitch +15°、roll +10°，随后检查回正和清除模拟输入后恢复动画。结果和页面断言分别写到 `build/emulator-tests/results.txt` 和 `build/emulator-tests/webxr-page.log`。
+测试进入浏览器的本地 WebXR 页面，通过与真机完全相同的只读 `xrDeskPose.read()` 桥接注入姿态。页面检查左右眼视图矩阵都对应 yaw +30°、pitch +15°、roll +10°，随后检查回正和清除模拟输入后保持最后姿态。结果和页面断言分别写到 `build/emulator-tests/results.txt` 和 `build/emulator-tests/webxr-page.log`。
 
 手动测试时，在手机端 XR Desk 已打开的情况下发送以下命令。角度单位为弧度，按 WebXR 的 +Y、+X、+Z 轴应用 yaw、pitch、roll。回正以当前姿态为零点。
 
@@ -106,7 +136,7 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd head_clear
 ```
 
-清除模拟输入后优先读取 USB IMU；无有效 USB 样本时继续使用原先的动画姿态。USB 读取只在浏览器可见时运行，协议解析和 Madgwick 融合来自两个 Android 应用共用的源码。真机权限、重连与传感器轴向留待 M4b 验证。
+清除模拟输入后优先读取 USB IMU；无有效 USB 样本时保持最后的有效姿态，尚无样本时保持正前方。USB 读取只在浏览器可见时运行，协议解析、静止零偏估计和重力校正来自两个 Android 应用共用的 Runtime。真机权限、重连与传感器轴向留待 M4b 验证。
 
 ## Air 3s 自动 SBS 切换
 

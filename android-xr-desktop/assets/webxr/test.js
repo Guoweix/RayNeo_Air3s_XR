@@ -162,6 +162,7 @@ async function start() {
         let firstPose;
         let headStage = 0;
         let fallbackMatrix;
+        let fallbackFrames = 0;
         const checkingHead = headCheck.getAttribute('aria-pressed') === 'true';
         const startedWithFallback = window.xrDeskPose.read() === 'null';
         function draw(time, frame) {
@@ -174,7 +175,7 @@ async function start() {
                 const [left, right] = pose.views;
                 scene.draw(layer, pose);
                 if (++frames === 1) {
-                    firstPose = left.transform.inverse.matrix[2];
+                    firstPose = left.transform.inverse.matrix.slice();
                     assert(left.transform.inverse.matrix[12] > 0 &&
                         right.transform.inverse.matrix[12] < 0, 'Missing stereo eye offsets');
                     if (startedWithFallback) {
@@ -187,8 +188,9 @@ async function start() {
                 } else if (frames === 12) {
                     assert(gl.getError() === gl.NO_ERROR, 'WebGL rendering or SBS presentation failed');
                     if (startedWithFallback && window.xrDeskPose.read() === 'null') {
-                        assert(left.transform.inverse.matrix[2] !== firstPose, 'Simulated yaw did not change');
-                        report('PASS simulated pose changed across XR frames');
+                        assert(left.transform.inverse.matrix.every((value, i) => value === firstPose[i]),
+                            'Pose changed without IMU data');
+                        report('PASS no IMU: initial pose stayed fixed');
                     }
                 }
                 if (checkingHead) {
@@ -205,11 +207,13 @@ async function start() {
                                 : 'PASS recenter -> view matrix ' + angles + ' deg');
                         }
                     } else if (!nativePose && headStage === 2) {
-                        const yawTerm = left.transform.inverse.matrix[2];
-                        if (fallbackMatrix === undefined) fallbackMatrix = yawTerm;
-                        else if (fallbackMatrix !== yawTerm) {
+                        const matrix = left.transform.inverse.matrix;
+                        if (fallbackMatrix === undefined) fallbackMatrix = matrix.slice();
+                        assert(matrix.every((value, i) => value === fallbackMatrix[i]),
+                            'Pose changed after losing IMU data');
+                        if (++fallbackFrames === 12) {
                             assert(gl.getError() === gl.NO_ERROR, 'Fallback rendering failed');
-                            report('PASS no IMU: fallback animated after clearing the injected pose');
+                            report('PASS no IMU: last orientation held after clearing the injected pose');
                             headStage++;
                         }
                     }

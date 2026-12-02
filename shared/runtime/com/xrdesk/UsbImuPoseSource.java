@@ -11,14 +11,12 @@ import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 import android.util.Log;
 
-import com.rayneo.imu.MadgwickAHRS;
 import com.rayneo.imu.XrProtocol;
 import com.rayneo.imu.XrHidReports;
 
 final class UsbImuPoseSource implements HeadPoseSource {
     private static final String TAG = "XRDeskImu";
     private static final long SAMPLE_TIMEOUT_NS = 2_000_000_000L;
-    private static final float GYRO_SCALE = (float) (Math.PI / 180);
     private final Context context;
     private final UsbManager manager;
     private volatile Sample sample;
@@ -135,7 +133,8 @@ final class UsbImuPoseSource implements HeadPoseSource {
     }
 
     private void readPackets(UsbDeviceConnection connection, UsbEndpoint in) {
-        MadgwickAHRS ahrs = new MadgwickAHRS(0.08f);
+        HeadImuFusion fusion = new HeadImuFusion();
+        StationaryGyroBias gyroBias = new StationaryGyroBias();
         Object stream = new Object();
         Orientation initial = null;
         byte[] packet = new byte[XrProtocol.REPORT_SIZE];
@@ -148,23 +147,26 @@ final class UsbImuPoseSource implements HeadPoseSource {
             if (length < 56 || XrProtocol.u8(packet, 0) != XrProtocol.MAGIC_ACK
                     || XrProtocol.u8(packet, 1) != XrProtocol.ACK_IMU_DATA) continue;
             XrProtocol.Sensor sensor = XrProtocol.parseSensor(packet);
-            if (!finite(sensor.acc) || !finite(sensor.gyro) || !finite(sensor.mag)) continue;
+            if (!finite(sensor.acc) || !finite(sensor.gyro)) continue;
             lastPacket = now;
             float dt = lastSensor == 0 ? 0 : (now - lastSensor) / 1e9f;
             lastSensor = now;
-            if (dt <= 0 || dt >= 0.1f) continue;
-            ahrs.update(sensor.gyro[0] * GYRO_SCALE, sensor.gyro[1] * GYRO_SCALE,
-                    sensor.gyro[2] * GYRO_SCALE, sensor.acc[0], sensor.acc[1], sensor.acc[2],
-                    sensor.mag[0], sensor.mag[1], sensor.mag[2], dt);
-            float[] q = ahrs.getQuaternion();
-            if (!finite(q)) return;
-            // The Air 3s body frame is already +X right, +Y up, +Z toward the
-            // viewer. Rotating the body frame here maps a head yaw onto roll.
-            Orientation orientation = new Orientation(q[0], q[1], q[2], q[3]);
+            if (dt <= 0 || dt >= 0.1f) {
+                gyroBias.resetRestWindow();
+                continue;
+            }
             if (initial == null) {
-                initial = orientation.inverse();
+                if (!fusion.alignToGravity(sensor.acc)) continue;
+                initial = fusion.orientation().inverse();
                 Log.i(TAG, "Received Air 3s IMU samples");
             }
+            boolean calibrated = gyroBias.calibrated;
+            boolean stationary = gyroBias.update(sensor.gyro, sensor.acc, sensor.mag, dt);
+            if (!calibrated && gyroBias.calibrated) {
+                Log.i(TAG, "Air 3s stationary gyro bias dps=" + java.util.Arrays.toString(gyroBias.bias));
+            }
+            if (!stationary) fusion.update(sensor.gyro, gyroBias.bias, sensor.acc, dt);
+            Orientation orientation = fusion.orientation();
             if (Thread.currentThread().isInterrupted()) return;
             sample = new Sample(initial.multiply(orientation), now, stream);
         }

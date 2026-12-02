@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -95,7 +96,7 @@ public final class WorkspaceChecks extends Instrumentation {
             await("accessibility service", () -> XrInputService.get() != null);
             glasses = secondaryDisplay();
             require(glasses > 0, "No simulated secondary display found");
-            if (inputOnly) setTestImePolicy();
+            if (inputOnly || browserOnly) setTestImePolicy();
             shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
             await("drawer on secondary display", this::drawerVisible);
             if (!gyroPhase.isEmpty()) {
@@ -120,6 +121,7 @@ public final class WorkspaceChecks extends Instrumentation {
                 else if (!bookmarkPhase.isEmpty()) checkBookmarks();
                 else if (browserDefaults) checkBrowserDefaults();
                 else checkBrowser();
+                restoreImePolicy();
                 result.putString("stream", "\nXR Desk emulator checks passed.\n");
                 finish(Activity.RESULT_OK, result);
                 return;
@@ -127,7 +129,10 @@ public final class WorkspaceChecks extends Instrumentation {
             awaitNode(glasses, "下一页");
             if (workspaceGesturesOnly || backHelperOnly) {
                 if (backHelperOnly) checkBackHelper();
-                else checkInteractiveWorkspaces();
+                else {
+                    checkInteractiveWorkspaces();
+                    checkIndependentWorkspace();
+                }
                 result.putString("stream", "\nXR Desk emulator checks passed.\n");
                 finish(Activity.RESULT_OK, result);
                 return;
@@ -237,13 +242,7 @@ public final class WorkspaceChecks extends Instrumentation {
             require(drawerVisible(), "Closing the last workspace left the drawer");
             passed("real task closure and main-display isolation");
 
-            selectAppPage("XR Escape");
-            click(glasses, "XR Escape");
-            awaitNode(glasses, "该应用需要独立任务，无法作为可关闭的工作区");
-            requireOrder();
-            require(!shell("dumpsys activity activities").contains(PREFIX + "escape/com.xrdesk.fixture"),
-                    "An incompatible app launched into an unmanaged task");
-            passed("singleTask compatibility reporting");
+            checkIndependentWorkspace();
 
             sendStatus(Activity.RESULT_OK, bundle("XRDESK_REPLUG_REMOVE\n"));
             await("synthetic unplug", () -> secondaryDisplay() == Display.INVALID_DISPLAY);
@@ -302,16 +301,12 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkBrowser() throws Exception {
-        if (!onMain(BackInputBridge::isReady)) {
-            sendStatus(Activity.RESULT_OK, bundle("XRDESK_BACK_HELPER_START\n"));
-            await("ADB shell Back helper registration", () -> onMain(BackInputBridge::isReady));
-        }
         launchBrowserFromGrid();
         requireHistoryState(false, false);
         openAddressForInputCheck(BUNDLED_HOME);
         awaitNode(glasses, "XR Desk WebXR test");
         String activities = displayDump(shell("dumpsys activity activities"), glasses);
-        require(activities.contains("com.xrdesk/.BrowserActivity"), "Browser missing from secondary display");
+        require(activities.contains("com.xrdesk.browser/com.xrdesk.BrowserActivity"), "Browser missing from secondary display");
         boolean canReturnToHome = findNode(glasses, "后退").isEnabled();
         requireHistoryState(canReturnToHome, false);
         click(glasses, "输入网址");
@@ -346,9 +341,8 @@ public final class WorkspaceChecks extends Instrumentation {
         awaitNode(glasses, "Browser navigation test");
         checkPhoneTextInput("Browser test input");
         tapBackOnPhone();
-        await("keyboard deferred after closing it", () ->
-                onMain(() -> XrInputService.get().getSoftKeyboardController().getShowMode())
-                        == android.accessibilityservice.AccessibilityService.SHOW_MODE_HIDDEN);
+        await("keyboard hidden after closing it", () ->
+                !shell("dumpsys input_method").contains("mInputShown=true"));
         cursor(800, 875);
         swipe(2, 0, -300);
         click(glasses, "Confirm scroll and click");
@@ -378,15 +372,15 @@ public final class WorkspaceChecks extends Instrumentation {
         }
         click(glasses, "Enter VR");
         awaitNode(glasses, "Exit VR");
-        await("immersive-vr and simulated pose assertions", () ->
-                shell("logcat -d -s XRDeskWebXR:I").contains("PASS simulated pose changed"));
+        await("immersive-vr and fixed pose without IMU", () ->
+                shell("logcat -d -s XRDeskWebXR:I").contains("PASS no IMU: initial pose stayed fixed"));
         if (imuChecks) {
             headCommand("head --ef yaw 0.5235988 --ef pitch 0.2617994 --ef roll 0.17453293");
             awaitPoseLog("PASS injected yaw/pitch/roll 30/15/10 deg -> view matrix 30.00/15.00/10.00 deg");
-            click(glasses, "回正");
+            tapPhoneControl("回正");
             awaitPoseLog("PASS recenter -> view matrix");
             headCommand("head_clear");
-            awaitPoseLog("PASS no IMU: fallback animated after clearing the injected pose");
+            awaitPoseLog("PASS no IMU: last orientation held after clearing the injected pose");
             passed("injected 3DoF view matrices, recenter and no-device fallback");
         }
         sendStatus(Activity.RESULT_OK, bundle("XRDESK_BROWSER_SCREENSHOT\n"));
@@ -394,7 +388,7 @@ public final class WorkspaceChecks extends Instrumentation {
         click(glasses, "Exit VR");
         awaitNode(glasses, "PASS session ended; Web page restored");
         require(findNode(0, "XR 触控板") != null, "XR session displaced the phone touchpad");
-        tapPhoneControl("打开桌面");
+        tapPhoneControl("退出");
         await("Desk after leaving the browser", this::drawerVisible);
         passed("immersive-vr, stereo framebuffer and Back to the Web page");
     }
@@ -479,7 +473,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private void checkInputScenarios() throws Exception {
         launchFromGrid("XR Alpha");
         checkPhoneTextInput("native", null, "ABCD");
-        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd desk");
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk.browser --es cmd desk");
         await("drawer after the native editor", this::drawerVisible);
         launchBrowserFromGrid();
         openAddressForInputCheck(BUNDLED_HOME);
@@ -498,9 +492,149 @@ public final class WorkspaceChecks extends Instrumentation {
         checkPhoneTextInput("bilibili", null, null);
     }
 
+    private void checkBrowserWorkspaceSwitch() throws Exception {
+        launchBrowserFromGrid();
+        String details = "https://xrdesk.local/details.html";
+        openAddressForInputCheck(details);
+        awaitNode(glasses, "Browser navigation test");
+        await("editable browser field", () -> findEditableOnGlasses() != null);
+        AccessibilityNodeInfo field = findEditableOnGlasses();
+        Bundle text = new Bundle();
+        text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "retained page state");
+        require(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text), "Cannot edit test page");
+        awaitNode(glasses, "retained page state");
+
+        for (int pass = 0; pass < 2; pass++) {
+            returnToWorkspaceWithGesture();
+            launchBrowserFromGrid();
+            awaitNode(glasses, details);
+            awaitNode(glasses, "retained page state");
+        }
+        passed("three-finger swipe returned to the Desk workspace twice; reopening retained the live page");
+
+        Rect enter = awaitNode(glasses, "Enter VR");
+        shell("input -d " + glasses + " tap " + enter.centerX() + " " + enter.centerY());
+        awaitNode(glasses, "Exit VR");
+        returnToWorkspaceWithGesture();
+        selectAppPage("VR 浏览器");
+        click(glasses, "VR 浏览器");
+        Rect exit = awaitNode(glasses, "Exit VR");
+        shell("input -d " + glasses + " tap " + exit.centerX() + " " + exit.centerY());
+        awaitNode(glasses, "retained page state");
+        tapPhoneControl("退出");
+        await("Desk after explicitly exiting the browser", this::drawerVisible);
+        passed("switching to the workspace also kept the running WebXR session");
+    }
+
+    private void returnToWorkspaceWithGesture() throws Exception {
+        swipe(3, 0, -300);
+        await("Desk resumed on both displays", () -> {
+            AccessibilityNodeInfo pad = findNode(0, "XR 触控板");
+            List<AccessibilityWindowInfo> windows = automation.getWindowsOnAllDisplays().get(glasses);
+            if (pad == null || !RuntimeClient.DESK.contentEquals(pad.getPackageName()) || windows == null) {
+                return false;
+            }
+            for (AccessibilityWindowInfo window : windows) {
+                AccessibilityNodeInfo root = window.getRoot();
+                if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && root != null
+                        && RuntimeClient.DESK.contentEquals(root.getPackageName())) return drawerVisible();
+            }
+            return false;
+        });
+    }
+
+    private void checkAppCatalog() throws Exception {
+        String fixture = "com.xrdesk.test.catalog";
+        List<AppCatalog.Entry> entries = AppCatalog.load(
+                getTargetContext().getPackageManager(), RuntimeClient.DESK);
+        require(entries.stream().anyMatch(app -> app.component.getPackageName().equals(RuntimeClient.BROWSER)
+                && app.kind == AppCatalog.Kind.OWN_XR), "Browser must be found as an XR Desk entry");
+        require(entries.stream().filter(app -> app.component.getPackageName().equals(fixture)).count() == 3,
+                "The catalog should preserve all three distinct launch entries");
+        require(entries.stream().filter(app -> app.component.getPackageName().equals(fixture)
+                && app.kind == AppCatalog.Kind.ANDROID).count() == 2, "Both panels must be Android entries");
+        require(entries.stream().anyMatch(app -> app.component.getClassName().equals(fixture + ".Immersive")
+                && app.kind == AppCatalog.Kind.THIRD_PARTY_VR), "The VR-only activity must be a VR entry");
+        require(shell("pidof " + fixture).trim().isEmpty(), "Discovery started the fixture app");
+        passed("found Android, third-party VR and signed XR Desk entries without starting an app");
+
+        selectAppPage("Catalog VR");
+        awaitNode(glasses, "VR · 待适配");
+        click(glasses, "Catalog VR");
+        awaitNode(glasses, "此 VR 入口需要兼容的 Runtime，暂不可启动");
+        require(shell("pidof " + fixture).trim().isEmpty(), "Selecting an unsupported VR activity started the app");
+        selectAppPage("Catalog Second Panel");
+        click(glasses, "Catalog Second Panel");
+        await("the selected Android activity was launched", () -> onMain(() -> session.current() != null
+                && session.current().entry.getClassName().equals(fixture + ".SecondPanel")));
+        passed("the VR-only entry stayed inactive and Desk opened the selected Android entry");
+    }
+
+    private void checkRuntimeDisplayRequests() throws Exception {
+        AtomicBoolean available = new AtomicBoolean();
+        RuntimeClient client = onMain(() -> new RuntimeClient(getTargetContext(), true, false,
+                new RuntimeClient.Listener() {
+                    @Override public void target(int display, boolean stereo) {
+                        available.set(display >= 0);
+                    }
+
+                    @Override public void unavailable(String reason) {
+                        available.set(false);
+                    }
+                }));
+        try {
+            await("the XR client received its initial display", available::get);
+            Pattern mono = Pattern.compile("session=([a-f0-9-]+) display=[0-9]+ stereo=\\w+ requestedStereo=false");
+            java.util.regex.Matcher initial = mono.matcher(shell("logcat -d -s XrRuntime:I"));
+            require(initial.find(), "Runtime did not accept a mono startup request");
+            String lease = "session=" + initial.group(1) + " display=";
+            onMain(() -> {
+                client.requestStereo(true);
+                return null;
+            });
+            await("the same runtime session accepted a stereo request", () ->
+                    shell("logcat -d -s XrRuntime:I").lines()
+                        .anyMatch(line -> line.contains(lease) && line.endsWith("requestedStereo=true")));
+            onMain(() -> {
+                client.requestStereo(false);
+                return null;
+            });
+            await("the same runtime session accepted a return to mono", () ->
+                    shell("logcat -d -s XrRuntime:I").lines()
+                        .filter(line -> line.contains(lease) && line.endsWith("requestedStereo=false")).count() >= 2);
+            passed("an XR client controlled mono, stereo, and mono again on the same Runtime session");
+        } finally {
+            onMain(() -> {
+                client.close();
+                return null;
+            });
+        }
+    }
+
     private void checkBrowserFeature() throws Exception {
+        if ("app-catalog".equals(browserFeature)) {
+            checkAppCatalog();
+            checkRuntimeDisplayRequests();
+            return;
+        }
+        if ("workspace-switch".equals(browserFeature)) {
+            checkBrowserWorkspaceSwitch();
+            return;
+        }
+        if ("fallback".equals(browserFeature)) {
+            checkBrowserPhoneEditor();
+            return;
+        }
+        if ("video-mode".equals(browserFeature)) {
+            checkVideoDisplayMode();
+            return;
+        }
         if ("video".equals(browserFeature)) {
             checkImmersiveVideo();
+            return;
+        }
+        if ("external-video".equals(browserFeature)) {
+            checkExternalStereoVideo();
             return;
         }
         if ("external-xr".equals(browserFeature)) {
@@ -665,34 +799,195 @@ public final class WorkspaceChecks extends Instrumentation {
                 name.equals(shell("cat /data/local/tmp/xrdesk-feature-captured").trim()));
     }
 
+    private void checkBrowserPhoneEditor() throws Exception {
+        launchBrowserFromGrid();
+        openAddressForInputCheck("https://xrdesk.local/details.html");
+        Class<?> constants = Class.forName("android.view.WindowManager");
+        changeImePolicy(constants.getField("DISPLAY_IME_POLICY_HIDE").getInt(null));
+        selectEditingField(() -> findEditableOnGlasses(), "browser fallback");
+        tapPhoneControl("输入");
+        awaitNode(0, "完成");
+        AccessibilityNodeInfo field = findNode(0, "手机编辑框");
+        require(field != null, "Phone editor missing");
+        Bundle text = new Bundle();
+        text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "雷鸟输入");
+        require(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text), "Phone editor rejected test text");
+        tapPhoneControl("完成");
+        awaitNode(glasses, "雷鸟输入");
+        passed("phone editor committed Chinese text to the original WebView field");
+    }
+
+    private void awaitBrowserWidth(int width) throws Exception {
+        await("browser display width " + width, 30_000, () -> {
+            Display display = getTargetContext().getSystemService(DisplayManager.class).getDisplay(glasses);
+            return display != null && display.getMode().getPhysicalWidth() == width;
+        });
+    }
+
+    private double videoPositionAtSwitch(String mode, boolean paused, int occurrence) throws Exception {
+        String canvasState = "stereo".equals(mode) ? ".* canvasVisible=true" : "";
+        Pattern sample = Pattern.compile("180 video: " + mode + " time=([0-9.]+) paused=" + paused + canvasState);
+        double[] position = new double[1];
+        await(mode + " playback state", () -> {
+            Matcher positions = sample.matcher(videoLog());
+            for (int i = 0; i < occurrence; i++) if (!positions.find()) return false;
+            position[0] = Double.parseDouble(positions.group(1));
+            return true;
+        });
+        return position[0];
+    }
+
+    private void checkVideoDisplayMode() throws Exception {
+        String url = "https://xrdesk.local/benchmark.html";
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + url);
+        awaitNode(glasses, "180° Stereo Video");
+        awaitBrowserWidth(1920);
+        click(glasses, "Play in VR");
+        awaitBrowserWidth(3840);
+        await("SBS video frame", 90_000, () -> videoLog().contains("first SBS frame 3840x1920"));
+        awaitNode(0, "暂停");
+        tapPhoneControl("暂停");
+        awaitNode(0, "播放");
+        tapVideoControl("Exit VR");
+        awaitBrowserWidth(1920);
+        awaitNode(glasses, url);
+        double pausedPosition = videoPositionAtSwitch("mono", true, 1);
+
+        click(glasses, "Play in VR");
+        awaitBrowserWidth(3840);
+        awaitNode(glasses, "Exit VR");
+        double restoredPosition = videoPositionAtSwitch("stereo", true, 1);
+        require(pausedPosition > 0 && Math.abs(restoredPosition - pausedPosition) < 0.2,
+                "Paused video position changed across the display round trip");
+        captureBrowserFeature("video-after-reentry");
+        passed("mono/SBS round trip kept a visible canvas and preserved playback at " + pausedPosition + " seconds");
+
+        tapPhoneControl("播放");
+        awaitNode(0, "暂停");
+        tapVideoControl("Exit VR");
+        awaitBrowserWidth(1920);
+        awaitNode(glasses, url);
+        double playingPosition = videoPositionAtSwitch("mono", false, 1);
+        awaitNode(0, "播放进度");
+        float previewProgress = findNode(0, "播放进度").getRangeInfo().getCurrent();
+        await("mono preview is still playing", () -> {
+            AccessibilityNodeInfo progress = findNode(0, "播放进度");
+            return progress != null && progress.getRangeInfo() != null
+                    && progress.getRangeInfo().getCurrent() > previewProgress + 2;
+        });
+        passed("the original page returned to mono and playback continued from " + playingPosition + " seconds");
+    }
+
     private void checkImmersiveVideo() throws Exception {
         launchBrowserFromGrid();
         openAddressForInputCheck(BUNDLED_HOME);
         click(glasses, "180° Stereo Video");
         awaitNode(glasses, "180° Stereo Video");
+        awaitBrowserWidth(1920);
         click(glasses, "Play in VR");
+        awaitBrowserWidth(3840);
         await("community video first decoded SBS frame", 90_000, () ->
                 videoLog().contains("first SBS frame 3840x1920"));
         awaitNode(glasses, "Exit VR");
-        tapVideoControl("暂停");
+        awaitNode(0, "播放进度");
+        tapPhoneControl("设置");
+        if (findNode(0, "快进步长：15 秒") != null) {
+            tapPhoneControl("快进步长：15 秒");
+            awaitNode(0, "快进步长：30 秒");
+        }
+        if (findNode(0, "快进步长：30 秒") != null) tapPhoneControl("快进步长：30 秒");
+        awaitNode(0, "快进步长：5 秒");
+        if (findNode(0, "双指轻点播放或暂停：关") != null) tapPhoneControl("双指轻点播放或暂停：关");
+        awaitNode(0, "双指轻点播放或暂停：开");
+        tapPhoneControl("关闭设置");
+        tapBackOnPhone();
         awaitNode(glasses, "播放");
         await("video pause reached media element", () -> videoLog().contains("paused time="));
-        tapVideoControl("前进 15 秒");
-        await("forward seek landed", 45_000, () -> videoLog().contains("seek +15")
+        tapPhoneControl("快进");
+        await("forward seek landed", 100_000, () -> videoLog().contains("seek +5")
                 && videoLog().contains("seek complete"));
-        tapVideoControl("后退 15 秒");
-        await("backward seek landed", 45_000, () -> videoLog().contains("seek -15")
+        tapPhoneControl("快退");
+        await("backward seek landed", 100_000, () -> videoLog().contains("seek -5")
                 && videoLog().lines().filter(line -> line.contains("seek complete")).count() >= 2);
         captureBrowserFeature("video");
+        tapVideoControl("Exit VR");
+        awaitBrowserWidth(1920);
+        awaitNode(glasses, "已退出 VR");
+        double pausedPosition = videoPositionAtSwitch("mono", true, 1);
+        click(glasses, "Play in VR");
+        awaitBrowserWidth(3840);
+        awaitNode(glasses, "Exit VR");
+        double restoredPosition = videoPositionAtSwitch("stereo", true, 1);
+        require(Math.abs(restoredPosition - pausedPosition) < 0.2,
+                "Paused video position changed across the display round trip");
+        awaitNode(glasses, "播放");
+        passed("SBS exited to mono and re-entered stereo at the same paused playback position");
+
         long priorPlays = videoLog().lines().filter(line -> line.contains("playing time=")).count();
-        tapVideoControl("播放");
+        tapPhoneControl("播放");
         awaitNode(glasses, "暂停");
         await("video resumed", () ->
                 videoLog().lines().filter(line -> line.contains("playing time=")).count() > priorPlays);
         tapVideoControl("Exit VR");
+        awaitBrowserWidth(1920);
         awaitNode(glasses, "Play in VR");
-        awaitNode(glasses, "Playback ended");
-        passed("touchpad controls paused, sought both ways, resumed and exited the 180-degree stereo community video");
+        awaitNode(glasses, "已退出 VR");
+        videoPositionAtSwitch("mono", false, 1);
+        awaitNode(0, "播放进度");
+        awaitNode(0, "暂停");
+        tapBackOnPhone();
+        awaitNode(glasses, "XR Desk WebXR test");
+        await("video panel unmounted after navigating away", () -> findNode(0, "播放进度") == null);
+        passed("playing video remained playing in mono and controls followed the original page");
+    }
+
+    private void checkExternalStereoVideo() throws Exception {
+        String url = "https://immersive-web.github.io/webxr-samples/stereo-video.html";
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + url);
+        awaitNode(glasses, "Stereo Video Player");
+        awaitBrowserWidth(1920);
+        await("public sample loaded and probed WebXR", () ->
+                videoLog().contains("requestSession inline"));
+        captureBrowserFeature("external-video-page");
+
+        // The public sample does not supply an accessible label for the checkbox or XR button.
+        tapExternalPage(210, 221);
+        tapExternalPage(92, 278);
+        await("public video immersive session", 30_000, () -> videoLog().contains("External XR session started"));
+        await("public stereo video codec", 45_000, () ->
+                shell("logcat -d -s CCodec").contains("video/x-vnd.on2.vp8"));
+        awaitBrowserWidth(3840);
+        awaitNode(glasses, "退出 VR");
+        headCommand("head --ef yaw 0.0 --ef pitch 0.0 --ef roll 0.0");
+        SystemClock.sleep(2_000);
+        captureBrowserFeature("external-video-start");
+        SystemClock.sleep(5_000);
+        captureBrowserFeature("external-video-playing");
+        headCommand("head --ef yaw 0.52 --ef pitch 0.0 --ef roll 0.0");
+        SystemClock.sleep(3_500);
+        captureBrowserFeature("external-video-turned");
+        headCommand("head_clear");
+        click(glasses, "退出 VR");
+        await("returned to the public video page", () -> videoLog().contains("External XR session ended"));
+        awaitBrowserWidth(1920);
+        awaitNode(glasses, url);
+
+        tapExternalPage(92, 278);
+        await("re-entered VR on the same page", () -> videoLog().lines()
+                .filter(line -> line.contains("External XR session started")).count() >= 2);
+        awaitBrowserWidth(3840);
+        awaitNode(glasses, "退出 VR");
+        click(glasses, "退出 VR");
+        awaitBrowserWidth(1920);
+        awaitNode(glasses, url);
+        passed("external HTTPS stereo video decoded in VR, returned to the page, and re-entered");
+    }
+
+    private void tapExternalPage(int x, int y) throws Exception {
+        cursor(x, y);
+        phoneOrigin(0, 0);
+        tapPhone();
+        SystemClock.sleep(420);
     }
 
     private void checkExternalWebXr() throws Exception {
@@ -766,9 +1061,14 @@ public final class WorkspaceChecks extends Instrumentation {
         await("visible editable field: " + scenario, () -> field.get() != null);
         automation.waitForIdle(350, 4000);
         selectEditingField(field, scenario);
-        require(onMain(() -> XrInputService.get().getSoftKeyboardController().getShowMode())
-                == android.accessibilityservice.AccessibilityService.SHOW_MODE_HIDDEN,
-                "Selecting a field did not defer the keyboard");
+        if (RuntimeClient.BROWSER.contentEquals(field.get().getPackageName())) {
+            await("browser waits for an explicit keyboard request", () ->
+                    !shell("dumpsys input_method").contains("mInputShown=true"));
+        } else {
+            require(onMain(() -> XrInputService.get().getSoftKeyboardController().getShowMode())
+                    == android.accessibilityservice.AccessibilityService.SHOW_MODE_HIDDEN,
+                    "Selecting a field did not defer the keyboard");
+        }
         if (initial == null) {
             // Seed a deterministic existing query without submitting it to the site.
             shell("input -d " + glasses + " keycombination 113 29");
@@ -1293,6 +1593,33 @@ public final class WorkspaceChecks extends Instrumentation {
         passed("three-finger previews before release, cancellation and four committed directions");
     }
 
+    private void checkIndependentWorkspace() throws Exception {
+        if (!drawerVisible()) {
+            swipe(3, 0, -200);
+            await("drawer before independent app", this::drawerVisible);
+        }
+        launchFromGrid("XR Escape");
+        await("independent app tracked", () -> current().equals("escape"));
+        Matcher record = Pattern.compile("ActivityRecord\\{[^\\n]*" + Pattern.quote(PREFIX)
+                + "escape/com.xrdesk.fixture.FixtureActivity t(\\d+)\\}")
+                .matcher(displayDump(shell("dumpsys activity activities"), glasses));
+        require(record.find(), "singleTask app did not open on the glasses");
+        int task = Integer.parseInt(record.group(1));
+
+        swipe(3, 0, -200);
+        await("independent app card", this::drawerVisible);
+        click(glasses, "打开工作区 XR Escape");
+        await("same independent task returns", () -> taskOnDisplay(task, glasses)
+                && findNode(glasses, "Home XR Escape") != null && !drawerVisible());
+        swipe(3, 0, -200);
+        await("drawer for independent app removal", this::drawerVisible);
+        click(glasses, "移出工作区 XR Escape");
+        await("independent app removed from Desk", () -> onMain(() ->
+                session.snapshot().stream().noneMatch(item -> item.pkg.endsWith(".escape"))));
+        require(taskOnDisplay(task, glasses), "Desk removed a task owned by the independent app");
+        passed("singleTask app opens, resumes and can be removed from Desk while its Android task survives");
+    }
+
     private void beginWorkspacePreview(int dx, int dy) throws Exception {
         phoneOrigin(dx, dy);
         begin(3);
@@ -1539,7 +1866,9 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void cursor(int x, int y) throws IOException {
-        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd cursor --ei x " + x + " --ei y " + y);
+        String command = " --es cmd cursor --ei x " + x + " --ei y " + y;
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk" + command);
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk.browser" + command);
         SystemClock.sleep(100);
     }
 

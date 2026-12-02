@@ -40,14 +40,20 @@ final class WorkspaceSession {
 
     static final class Workspace {
         final String pkg;
+        final ComponentName entry;
+        final Intent launchIntent;
+        final boolean independent;
         final Uri identity;
         WeakReference<WorkspaceHostActivity> host = new WeakReference<>(null);
         int taskId = -1;
         Bitmap thumbnail;
         Rect cardBounds;
 
-        Workspace(String pkg) {
-            this.pkg = pkg;
+        Workspace(Intent intent, boolean independent) {
+            launchIntent = new Intent(intent);
+            entry = intent.getComponent();
+            this.pkg = entry.getPackageName();
+            this.independent = independent;
             identity = new Uri.Builder().scheme("xrdesk").authority("workspace")
                     .appendPath(pkg).appendPath(UUID.randomUUID().toString()).build();
         }
@@ -281,30 +287,59 @@ final class WorkspaceSession {
         if (!isTransitioning() && drawer != null) drawer.finishHorizontalGesture(x, y, direction, draggingPage);
     }
 
+    void launch(AppCatalog.Entry app) {
+        if (!hasDisplay(displayId) || isTransitioning()) return;
+        switch (app.kind) {
+            case OWN_XR:
+                if (controls == null || !controls.openXrEntry(app.component, null)) {
+                    fail("XR 启动入口已不可用");
+                }
+                break;
+            case THIRD_PARTY_VR:
+                fail("此 VR 入口需要兼容的 Runtime，暂不可启动");
+                break;
+            case ANDROID:
+                launchAndroidEntry(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setComponent(app.component));
+                break;
+        }
+    }
+
     void launch(String pkg) {
         if (pkg == null || !hasDisplay(displayId) || isTransitioning()) return;
-        if (context.getPackageName().equals(pkg)) {
-            if (controls != null) controls.openVrBrowser();
+        if (controls != null && controls.openXrApp(pkg, null)) return;
+        launchAndroidEntry(packages.getLaunchIntentForPackage(pkg));
+    }
+
+    private void launchAndroidEntry(Intent entry) {
+        if (entry == null || entry.getComponent() == null) {
+            fail("系统无法在眼镜屏打开该应用");
             return;
         }
+        ComponentName component = entry.getComponent();
+        String pkg = component.getPackageName();
         reconcile();
         for (Workspace workspace : order) {
-            if (workspace.pkg.equals(pkg)) {
+            if (workspace.entry.equals(component)) {
                 activate(workspace);
                 return;
             }
         }
 
-        Intent entry = packages.getLaunchIntentForPackage(pkg);
-        if (!canHost(entry)) {
-            fail("该应用需要独立任务，无法作为可关闭的工作区");
+        ActivityInfo info = resolveEntry(entry);
+        if (info == null) {
+            fail("系统无法在眼镜屏打开该应用");
             return;
         }
 
-        Workspace workspace = new Workspace(pkg);
+        Workspace workspace = new Workspace(entry, !canHost(info));
         if (drawer != null) {
             workspace.cardBounds = drawer.nextThumbnailBounds(order.size());
             rememberDrawer(drawer);
+        }
+        if (workspace.independent) {
+            launchIndependent(workspace, entry, true);
+            return;
         }
         Intent host = new Intent(context, WorkspaceHostActivity.class)
                 .setData(workspace.identity)
@@ -323,20 +358,42 @@ final class WorkspaceSession {
         }
     }
 
-    private boolean canHost(Intent entry) {
-        if (entry == null || entry.getComponent() == null) return false;
+    private ActivityInfo resolveEntry(Intent entry) {
+        if (entry == null || entry.getComponent() == null) return null;
         try {
+            if (!tasks.isActivityStartAllowedOnDisplay(context, displayId, entry)) return null;
             ActivityInfo info = packages.getActivityInfo(entry.getComponent(), 0);
             if (info.targetActivity != null) {
                 info = packages.getActivityInfo(new ComponentName(info.packageName, info.targetActivity), 0);
             }
-            boolean sameTask = info.launchMode == ActivityInfo.LAUNCH_MULTIPLE
-                    || info.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP;
-            return sameTask && info.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_ALWAYS
-                    && info.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING
-                    && tasks.isActivityStartAllowedOnDisplay(context, displayId, entry);
+            return info;
         } catch (PackageManager.NameNotFoundException | RuntimeException e) {
-            return false;
+            return null;
+        }
+    }
+
+    private boolean canHost(ActivityInfo info) {
+        boolean sameTask = info.launchMode == ActivityInfo.LAUNCH_MULTIPLE
+                || info.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP;
+        return sameTask && info.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_ALWAYS
+                && info.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING;
+    }
+
+    private void launchIndependent(Workspace workspace, Intent entry, boolean opening) {
+        transition = workspace;
+        launchInProgress = opening;
+        note = "";
+        taskRaisedAt = SystemClock.uptimeMillis();
+        try {
+            if (entry == null) {
+                launchFailed(workspace);
+                return;
+            }
+            context.startActivity(entry.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), launchOptions());
+            awaitForeground(workspace, taskRaisedAt + TRANSITION_TIMEOUT);
+        } catch (RuntimeException failure) {
+            Log.w(XrInputService.TAG, "Unable to open independent workspace " + workspace.pkg, failure);
+            launchFailed(workspace);
         }
     }
 
@@ -387,7 +444,7 @@ final class WorkspaceSession {
     private void activate(Workspace workspace, int direction) {
         if (isTransitioning() || !hasDisplay(displayId)) return;
         OwnedTask owned = ownedOnDisplay(workspace);
-        if (owned == null || owned.info.numActivities < 2) {
+        if (!workspace.independent && (owned == null || owned.info.numActivities < 2)) {
             reconcile();
             fail("该工作区的任务已退出");
             return;
@@ -587,7 +644,9 @@ final class WorkspaceSession {
     private void captureSource(Workspace source, XrInputService service, Consumer<Bitmap> result) {
         OwnedTask owned = source == null ? null : ownedOnDisplay(source);
         ComponentName top = owned == null ? null : owned.info.topActivity;
-        service.captureWorkspaceFrame(displayId, top == null ? null : top.getPackageName(), result);
+        String expected = source != null && source.independent ? source.pkg
+                : top == null ? null : top.getPackageName();
+        service.captureWorkspaceFrame(displayId, expected, result);
     }
 
     private void rememberDrawer(DesktopActivity activity) {
@@ -603,6 +662,10 @@ final class WorkspaceSession {
     }
 
     private void raiseTask(Workspace workspace) {
+        if (workspace.independent) {
+            launchIndependent(workspace, new Intent(workspace.launchIntent), false);
+            return;
+        }
         transition = workspace;
         launchInProgress = false;
         note = "";
@@ -745,8 +808,8 @@ final class WorkspaceSession {
         if (transition != workspace) return;
         OwnedTask owned = ownedOnDisplay(workspace);
         XrInputService service = XrInputService.get();
-        if (owned != null && owned.info.numActivities > 1 && service != null) {
-            ComponentName top = owned.info.topActivity;
+        if (service != null && (workspace.independent || (owned != null && owned.info.numActivities > 1))) {
+            ComponentName top = owned == null ? null : owned.info.topActivity;
             String expected = workspace.pkg;
             if (!launchInProgress && top != null && !top.getPackageName().isEmpty()) {
                 expected = top.getPackageName();
@@ -790,11 +853,19 @@ final class WorkspaceSession {
             if (task != null) removeTask(task);
         }
         Log.w(XrInputService.TAG, "workspace transition failed " + workspace.pkg);
-        fail(opening ? "无法确认该应用在眼镜屏的可关闭任务" : "未能切回工作区，请再试一次");
+        fail(workspace.independent ? "无法确认该应用的界面已在眼镜屏打开"
+                : opening ? "无法确认该应用在眼镜屏的可关闭任务" : "未能切回工作区，请再试一次");
     }
 
     void close(Workspace workspace) {
-        if (isTransitioning() || !hasDisplay(displayId)) return;
+        if (isTransitioning() || !hasDisplay(displayId) || !order.contains(workspace)) return;
+        if (workspace.independent) {
+            removeFromOrder(workspace);
+            note = "已从工作区移出。应用任务由 Android 管理";
+            if (drawer == null) showDrawer();
+            else redraw();
+            return;
+        }
         OwnedTask owned = ownedOnDisplay(workspace);
         if (owned == null) {
             reconcile();
@@ -822,6 +893,14 @@ final class WorkspaceSession {
     private void reconcile() {
         if (!hasDisplay(displayId)) return;
         for (Workspace workspace : new ArrayList<>(order)) {
+            if (workspace.independent) {
+                try {
+                    packages.getActivityInfo(workspace.entry, 0);
+                } catch (PackageManager.NameNotFoundException removed) {
+                    removeFromOrder(workspace);
+                }
+                continue;
+            }
             OwnedTask owned = ownedOnDisplay(workspace);
             if (owned == null) {
                 removeFromOrder(workspace);
@@ -841,6 +920,7 @@ final class WorkspaceSession {
     }
 
     private OwnedTask ownedOnDisplay(Workspace workspace) {
+        if (workspace.independent) return null;
         WorkspaceHostActivity host = workspace.host.get();
         if (host == null || host.isDestroyed() || host.getTaskId() != workspace.taskId
                 || host.getDisplay() == null || !hasDisplay(host.getDisplay().getDisplayId())) {

@@ -27,7 +27,7 @@ if [[ "${XRDESK_IMU_CHECKS:-false}" == true || "${XRDESK_BROWSER_DEFAULTS:-false
     BROWSER_ONLY=true
 fi
 
-bash "$PROJECT/build.sh"
+if [[ "${XRDESK_SKIP_BUILD:-false}" != true ]]; then bash "$PROJECT/build.sh"; fi
 OUT="$PROJECT/build/emulator-tests"
 mkdir -p "$OUT"
 sign() {
@@ -52,6 +52,12 @@ package_test() {
     sign "$unsigned" "$OUT/$name.apk"
     device install -r "$OUT/$name.apk"
 }
+
+if [[ "${XRDESK_BROWSER_FEATURE:-}" == app-catalog ]]; then
+    compile "$OUT/fixture" "$JAR" "$PROJECT/tests/FixtureActivity.java"
+    package_test "$PROJECT/tests/AppCatalogFixture.xml" "$OUT/fixture/dex" app-catalog
+    device shell am force-stop com.xrdesk.test.catalog
+fi
 
 if [[ "$BROWSER_ONLY" != true ]]; then
     compile "$OUT/fixture" "$JAR" "$PROJECT/tests/FixtureActivity.java"
@@ -83,6 +89,7 @@ MANIFEST
 fi
 
 device install -r "$PROJECT/build/app-signed.apk"
+device install -r "$PROJECT/build/browser-signed.apk"
 compile "$OUT/runner" "$JAR:$PROJECT/build/classes" "$PROJECT/tests/WorkspaceChecks.java"
 cat > "$OUT/runner.xml" <<'MANIFEST'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdesk.checks">
@@ -101,19 +108,48 @@ if [[ "$BROWSER_ONLY" != true ]]; then browser_width=1920; fi
 add_secondary() {
     device emu multidisplay add 1 "$browser_width" 1080 160 0 | tr -d '\r' | grep -qx OK
 }
+mode_reader=
+mode_worker=
+cleanup_emulator_tests() {
+    if [[ -n "$mode_reader" ]]; then kill "$mode_reader" 2>/dev/null || true; fi
+    if [[ -n "$mode_worker" ]]; then wait "$mode_worker" 2>/dev/null || true; fi
+    if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then
+        device logcat -d -s ImeTracker WindowManager XRDeskChecks XRDesk > "$OUT/input-logcat.txt" || true
+    elif [[ "$BROWSER_ONLY" == true ]]; then
+        device logcat -d -s XRDeskWebXR:I > "$OUT/webxr-page.log" || true
+    fi
+}
+trap cleanup_emulator_tests EXIT
 if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then
     device shell am force-stop com.xrdesk
     device logcat -c
-    trap 'device logcat -d -s ImeTracker WindowManager XRDeskChecks XRDesk > "$OUT/input-logcat.txt" || true' EXIT
 elif [[ "$BROWSER_ONLY" == true ]]; then
+    device shell am force-stop com.xrdesk.browser
     device shell am force-stop com.xrdesk
     device emu multidisplay del 1
     device shell rm -f /data/local/tmp/xrdesk-browser-captured /data/local/tmp/xrdesk-browser-ui-captured
     device logcat -c
-    trap 'device logcat -d -s XRDeskWebXR:I > "$OUT/webxr-page.log" || true' EXIT
     mkdir -p "$OUT/sbs"
 fi
 add_secondary
+# The AVD has no glasses USB controller. Resize its actual secondary display in
+# response to browser requests so Runtime and WebView observe a real size change.
+exec {mode_feed}< <("$ADB" -s "$SERIAL" logcat -T 1 -v raw -s XRDeskWebXR:I)
+mode_reader=$!
+while IFS= read -r record; do
+    case "${record%$'\r'}" in
+        "Browser display request stereo=false"|"Browser display inactive") width=1920 ;;
+        "Browser display request stereo=true") width=3840 ;;
+        *) continue ;;
+    esac
+    for attempt in 1 2 3; do
+        if device emu multidisplay add 1 "$width" 1080 160 0 | tr -d '\r' | grep -qx OK; then break; fi
+        sleep 0.2
+    done
+done <&"$mode_feed" &
+mode_worker=$!
+exec {mode_feed}<&-
+
 browser_feature_args=()
 if [[ -n "${XRDESK_BROWSER_FEATURE:-}" ]]; then
     browser_feature_args=(-e browserFeature "$XRDESK_BROWSER_FEATURE")
@@ -131,10 +167,12 @@ run_checks() {
 {
     if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true ]]; then
         run_checks -e bookmarkPhase save
+        device shell am force-stop com.xrdesk.browser
         device shell am force-stop com.xrdesk
         run_checks -e bookmarkPhase restore
     elif [[ "${XRDESK_BROWSER_FEATURE:-}" == history ]]; then
         run_checks -e featurePhase save
+        device shell am force-stop com.xrdesk.browser
         device shell am force-stop com.xrdesk
         run_checks -e featurePhase restore
     elif [[ "${XRDESK_BINDINGS_ONLY:-false}" == true ]]; then

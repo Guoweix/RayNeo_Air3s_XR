@@ -4,9 +4,6 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -29,10 +26,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -49,25 +44,7 @@ public final class DesktopActivity extends Activity {
     private static final int CARD_LABEL_HEIGHT = 23;
     private static final int ACCENT = Color.rgb(113, 211, 200);
 
-    private static final class AppEntry {
-        final String pkg;
-        final String label;
-        final Drawable icon;
-
-        AppEntry(String pkg, String label, Drawable icon) {
-            this.pkg = pkg;
-            this.label = label;
-            this.icon = icon;
-        }
-
-        AppEntry(ResolveInfo info, PackageManager pm) {
-            pkg = info.activityInfo.packageName;
-            label = info.loadLabel(pm).toString();
-            icon = info.loadIcon(pm);
-        }
-    }
-
-    private final ArrayList<AppEntry> apps = new ArrayList<>();
+    private final ArrayList<AppCatalog.Entry> apps = new ArrayList<>();
     private final HashMap<WorkspaceSession.Workspace, ImageView> previews = new HashMap<>();
     private final Rect bounds = new Rect();
     private WorkspaceSession session;
@@ -215,26 +192,7 @@ public final class DesktopActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                PackageManager pm = getPackageManager();
-                Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-                List<ResolveInfo> available = pm.queryIntentActivities(main, 0);
-                Collator collator = Collator.getInstance();
-                HashSet<String> seen = new HashSet<>();
-                ArrayList<AppEntry> entries = new ArrayList<>();
-                for (ResolveInfo info : available) {
-                    if (info.activityInfo == null || getPackageName().equals(info.activityInfo.packageName)
-                            || !seen.add(info.activityInfo.packageName)) continue;
-                    entries.add(new AppEntry(info, pm));
-                }
-                entries.sort(new java.util.Comparator<AppEntry>() {
-                    @Override
-                    public int compare(AppEntry a, AppEntry b) {
-                        int byName = collator.compare(a.label, b.label);
-                        return byName == 0 ? a.pkg.compareTo(b.pkg) : byName;
-                    }
-                });
-                entries.add(0, new AppEntry(getPackageName(), BrowserActivity.LABEL,
-                        getDrawable(android.R.drawable.ic_menu_compass)));
+                List<AppCatalog.Entry> entries = AppCatalog.load(getPackageManager(), getPackageName());
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -267,7 +225,7 @@ public final class DesktopActivity extends Activity {
             cards.addView(empty, new LinearLayout.LayoutParams(-1, -1));
         } else {
             for (WorkspaceSession.Workspace workspace : workspaces) {
-                AppEntry app = findApp(workspace.pkg);
+                AppCatalog.Entry app = findApp(workspace);
                 FrameLayout card = workspaceCard(workspace, app, workspace == current);
                 LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(CARD_WIDTH), -1);
                 size.setMarginEnd(dp(CARD_GAP));
@@ -346,14 +304,14 @@ public final class DesktopActivity extends Activity {
         }
     }
 
-    private AppEntry findApp(String pkg) {
-        for (AppEntry app : apps) {
-            if (app.pkg.equals(pkg)) return app;
+    private AppCatalog.Entry findApp(WorkspaceSession.Workspace workspace) {
+        for (AppCatalog.Entry app : apps) {
+            if (app.component.equals(workspace.entry)) return app;
         }
         return null;
     }
 
-    private FrameLayout workspaceCard(final WorkspaceSession.Workspace workspace, AppEntry app,
+    private FrameLayout workspaceCard(final WorkspaceSession.Workspace workspace, AppCatalog.Entry app,
                                       boolean current) {
         FrameLayout card = new FrameLayout(this);
         card.setBackground(surface(CARD, 10, current ? ACCENT : 0));
@@ -378,6 +336,7 @@ public final class DesktopActivity extends Activity {
         name.setEllipsize(TextUtils.TruncateAt.END);
         body.addView(name, new LinearLayout.LayoutParams(dp(PREVIEW_WIDTH), dp(CARD_LABEL_HEIGHT)));
         card.addView(body, new FrameLayout.LayoutParams(-1, -1));
+        if (workspace.independent) body.setContentDescription("打开工作区 " + label);
         body.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
@@ -437,7 +396,7 @@ public final class DesktopActivity extends Activity {
 
         TextView close = text("×", 24, TEXT);
         close.setGravity(Gravity.CENTER);
-        close.setContentDescription("关闭 " + label);
+        close.setContentDescription((workspace.independent ? "移出工作区 " : "关闭 ") + label);
         close.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
@@ -594,13 +553,16 @@ public final class DesktopActivity extends Activity {
                     line.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1));
                     continue;
                 }
-                AppEntry app = apps.get(index);
-                LinearLayout cell = appCell(app.label, app.icon, dp(66));
+                AppCatalog.Entry app = apps.get(index);
+                LinearLayout cell = appCell(app.label, app.icon, dp(60));
+                TextView kind = text(app.kind.label, 11, MUTED);
+                kind.setGravity(Gravity.CENTER);
+                cell.addView(kind, new LinearLayout.LayoutParams(-1, -2));
                 cell.setFocusable(true);
                 cell.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View view) {
-                        session.launch(app.pkg);
+                        session.launch(app);
                     }
                 });
                 line.addView(cell, new LinearLayout.LayoutParams(0, -1, 1));

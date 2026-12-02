@@ -69,6 +69,10 @@ final class PhoneGyroMouse implements SensorEventListener {
         }
     }
 
+    static float sensitivityScale(int setting) {
+        return 0.5f + setting * 0.125f;
+    }
+
     void setSensitivity(float scale) {
         sensitivity = scale;
         if (listening && hasSample) updateAim();

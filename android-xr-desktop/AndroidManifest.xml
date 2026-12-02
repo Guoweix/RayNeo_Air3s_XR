@@ -10,10 +10,28 @@
 
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
+    <permission android:name="com.xrdesk.permission.XR_RUNTIME" android:protectionLevel="signature" />
+    <uses-permission android:name="com.xrdesk.permission.XR_RUNTIME" />
+
     <queries>
+        <intent><action android:name="com.xrdesk.action.RUNTIME_HOST" /></intent>
+        <intent><action android:name="com.xrdesk.action.XR_LAUNCH" /></intent>
+        <package android:name="com.xrdesk.browser" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="com.oculus.intent.category.VR" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="com.oculus.intent.category.2D" />
         </intent>
     </queries>
 
@@ -33,6 +51,12 @@
             </intent-filter>
         </activity>
 
+        <activity-alias
+            android:name=".ReturnToWorkspace"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:permission="com.xrdesk.permission.XR_RUNTIME" />
+
         <activity
             android:name=".DesktopActivity"
             android:exported="false"
@@ -50,15 +74,6 @@
             android:resizeableActivity="true"
             android:alwaysRetainTaskState="true"
             android:excludeFromRecents="true" />
-
-        <activity
-            android:name=".BrowserActivity"
-            android:label="VR 浏览器"
-            android:taskAffinity="com.xrdesk.vrbrowser"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
-            android:resizeableActivity="true" />
 
         <activity
             android:name=".TestDesktopActivity"
@@ -86,6 +101,12 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+        <service android:name=".XrRuntimeService" android:exported="true"
+            android:permission="com.xrdesk.permission.XR_RUNTIME">
+            <intent-filter><action android:name="com.xrdesk.action.RUNTIME_HOST" /></intent-filter>
+        </service>
+        <provider android:name=".BrowserMigrationProvider" android:authorities="com.xrdesk.browser.migration"
+            android:exported="true" android:permission="com.xrdesk.permission.XR_RUNTIME" />
     </application>
 
 </manifest>

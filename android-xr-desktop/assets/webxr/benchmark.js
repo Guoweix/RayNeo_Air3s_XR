@@ -12,7 +12,19 @@ const pause = document.querySelector('#pause');
 const forward = document.querySelector('#forward');
 const mute = document.querySelector('#mute');
 const clock = document.querySelector('#video-time');
+const preview = document.querySelector('#video-preview');
+const video = preview.querySelector('video');
+video.crossOrigin = 'anonymous';
+video.playsInline = true;
+video.muted = true;
+video.preload = 'auto';
 let activeSession, activeVideo;
+
+function reportVideoMode(mode) {
+    console.log('180 video: ' + mode + ' time=' + video.currentTime.toFixed(2)
+        + ' paused=' + video.paused + ' muted=' + video.muted
+        + ' canvasVisible=' + (canvas.isConnected && canvas.getBoundingClientRect().height > 0));
+}
 
 function report(message) {
     document.querySelector('#status').textContent = message;
@@ -107,27 +119,20 @@ async function start() {
     let session;
     let cleanUp;
     let error;
-    const video = document.createElement('video');
-    video.crossOrigin = 'anonymous';
-    video.playsInline = true;
-    video.muted = true;
-    video.preload = 'auto';
+    const firstPlayback = !video.getAttribute('src') || video.error;
     try {
         session = await navigator.xr.requestSession('immersive-vr');
         activeSession = session;
-        activeVideo = video;
         session.addEventListener('end', () => {
             activeSession = null;
-            activeVideo = null;
             cleanUp?.();
-            video.pause();
-            video.removeAttribute('src');
-            video.load();
+            preview.hidden = activeVideo !== video;
             canvas.hidden = true;
             controls.hidden = true;
             main.hidden = false;
             play.disabled = false;
-            report(error ? error.message : 'Playback ended');
+            reportVideoMode('mono');
+            report(error ? error.message : '已退出 VR');
         }, { once: true });
         report('正在连接社区视频…');
         const gl = canvas.getContext('webgl2', {
@@ -166,32 +171,27 @@ async function start() {
             gl.deleteTexture(texture);
             gl.deleteProgram(program);
         };
-        for (const event of ['loadedmetadata', 'progress', 'timeupdate', 'volumechange', 'ended', 'seeking', 'seeked']) {
-            video.addEventListener(event, refreshControls);
-        }
-        video.addEventListener('seeked', () =>
-            console.log('180 video: seek complete time=' + video.currentTime.toFixed(2)));
-        video.addEventListener('playing', () => {
-            if (activeSession !== session) return;
-            console.log('180 video: playing time=' + video.currentTime.toFixed(2));
-            refreshControls();
-        });
-        video.addEventListener('pause', () => {
-            if (activeSession !== session) return;
-            console.log('180 video: paused time=' + video.currentTime.toFixed(2));
-            refreshControls();
-        });
+        const events = new AbortController();
+        const disposeRendering = cleanUp;
+        cleanUp = () => {
+            events.abort();
+            disposeRendering();
+        };
         video.addEventListener('error', () => {
             error = Error(video.error?.message || 'Video playback failed');
             if (activeSession === session) session.end();
-        });
+        }, {signal: events.signal});
+        activeVideo = video;
         controls.hidden = false;
         refreshControls();
-        video.src = sampleUrl;
-        await video.play();
+        if (firstPlayback) {
+            video.src = sampleUrl;
+            await video.play();
+        }
         if (activeSession !== session) return;
         main.hidden = true;
         canvas.hidden = false;
+        reportVideoMode('stereo');
         let started;
         let frames = 0;
         let textureWidth = 0;
@@ -252,13 +252,22 @@ async function start() {
         error = failure;
         if (session && activeSession === session) await session.end();
         else {
-            video.pause();
-            video.removeAttribute('src');
-            video.load();
             play.disabled = false;
             report(failure.message);
         }
     }
+}
+
+for (const event of ['loadedmetadata', 'progress', 'timeupdate', 'volumechange', 'ended', 'seeking', 'seeked']) {
+    video.addEventListener(event, refreshControls);
+}
+video.addEventListener('seeked', () =>
+    console.log('180 video: seek complete time=' + video.currentTime.toFixed(2)));
+for (const event of ['playing', 'pause']) {
+    video.addEventListener(event, () => {
+        console.log('180 video: ' + (event === 'pause' ? 'paused' : event) + ' time=' + video.currentTime.toFixed(2));
+        refreshControls();
+    });
 }
 
 play.addEventListener('click', start);
@@ -272,3 +281,25 @@ mute.addEventListener('click', () => {
     if (activeVideo) activeVideo.muted = !activeVideo.muted;
 });
 exit.addEventListener('click', () => activeSession?.end());
+
+// The Android control panel is attached only while this page owns a video.
+window.xrDeskVideo = {
+    state() {
+        const video = activeVideo;
+        if (!video) return null;
+        return {
+            paused: video.paused,
+            position: video.currentTime,
+            duration: Number.isFinite(video.duration) ? video.duration : 0,
+            seekable: !!video.seekable.length
+        };
+    },
+    command(action, value) {
+        const video = activeVideo;
+        if (!video) return;
+        if (action === 'play') resumePlayback();
+        else if (action === 'pause') video.pause();
+        else if (action === 'relative' && Number.isFinite(value)) seek(value);
+        else if (action === 'absolute' && Number.isFinite(value)) seek(value - video.currentTime);
+    }
+};

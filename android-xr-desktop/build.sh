@@ -12,7 +12,7 @@ if [[ -n "${JAVA_HOME:-}" ]]; then
     export PATH="$JAVA_HOME/bin:$PATH"
 fi
 
-rm -rf "$OUT"
+rm -rf "$OUT/classes" "$OUT/dex" "$OUT/gen" "$OUT/deps" "$OUT/native" "$OUT/browser"
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/gen" "$OUT/deps" "$OUT/native/lib"
 
 fetch_dependency() {
@@ -49,7 +49,7 @@ for dependency in spake conscrypt; do
     unzip -oq "$PROJ/.deps/$dependency.aar" 'jni/*/*.so' -d "$OUT/native"
 done
 mv "$OUT/native/jni/"* "$OUT/native/lib/"
-deps=("$OUT/deps/"*.jar "$PROJ/.deps/bcprov.jar")
+deps=("$OUT/deps/libadb.jar" "$OUT/deps/spake.jar" "$OUT/deps/conscrypt.jar" "$PROJ/.deps/bcprov.jar")
 compile_classpath="$AJAR"
 for dependency in "${deps[@]}"; do compile_classpath="$compile_classpath:$dependency"; done
 
@@ -61,15 +61,18 @@ echo "[2/7] aapt2 link (manifest + res -> base.apk, R.java)"
     -o "$OUT/base.apk" \
     -I "$AJAR" \
     --manifest "$PROJ/AndroidManifest.xml" \
-    -A "$PROJ/assets" \
     --java "$OUT/gen" \
     "$OUT/res.zip"
 
+"$BT/aidl" -p"$SDK/platforms/android-35/framework.aidl" \
+    -I"$PROJ/../shared/aidl" "$PROJ/../shared/aidl/com/xrdesk/IXrRuntime.aidl" \
+    "$OUT/gen/com/xrdesk/IXrRuntime.java"
+
 echo "[3/7] javac"
-find "$PROJ/src" "$PROJ/../shared/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
+find "$PROJ/src" "$PROJ/../shared/src" "$PROJ/../shared/runtime" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac \
     -source 1.8 -target 1.8 \
-    -bootclasspath "$AJAR" \
+    -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \
     -classpath "$compile_classpath" \
     -d "$OUT/classes" \
     @"$OUT/sources.txt"
@@ -101,3 +104,22 @@ fi
 
 echo
 echo "APK: $OUT/app-signed.apk"
+
+
+BROWSER="$OUT/browser"
+mkdir -p "$BROWSER/gen" "$BROWSER/classes" "$BROWSER/dex"
+"$BT/aapt2" link -I "$AJAR" --manifest "$PROJ/browser/AndroidManifest.xml" \
+    -A "$PROJ/assets" -o "$BROWSER/base.apk"
+find "$PROJ/browser/src" "$PROJ/../shared/src" "$PROJ/../shared/runtime" -name '*.java' \
+    > "$BROWSER/sources.txt"
+printf '%s\n' "$OUT/gen/com/xrdesk/IXrRuntime.java" >> "$BROWSER/sources.txt"
+javac -source 1.8 -target 1.8 -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \
+    -classpath "$OUT/deps/webkit.jar" -d "$BROWSER/classes" @"$BROWSER/sources.txt"
+mapfile -t browser_classes < <(find "$BROWSER/classes" -name '*.class')
+"$BT/d8" --lib "$AJAR" --min-api 30 --output "$BROWSER/dex" "${browser_classes[@]}" "$OUT/deps/webkit.jar"
+(cd "$BROWSER/dex" && zip -q "$BROWSER/base.apk" classes*.dex)
+"$BT/zipalign" -f 4 "$BROWSER/base.apk" "$BROWSER/aligned.apk"
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+    --out "$OUT/browser-signed.apk" "$BROWSER/aligned.apk"
+"$BT/apksigner" verify "$OUT/browser-signed.apk"
+echo "Browser APK: $OUT/browser-signed.apk"

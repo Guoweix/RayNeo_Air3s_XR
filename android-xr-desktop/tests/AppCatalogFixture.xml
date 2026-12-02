@@ -1,0 +1,31 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdesk.test.catalog">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+    <uses-feature android:name="android.software.xr.api.openxr" android:required="true" />
+    <application android:label="Catalog fixture">
+        <activity android:name="com.xrdesk.fixture.FixtureActivity" android:exported="false"
+            android:resizeableActivity="true" />
+        <activity-alias android:name=".Panel" android:targetActivity="com.xrdesk.fixture.FixtureActivity"
+            android:exported="true" android:label="Catalog Panel">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="com.oculus.intent.category.2D" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".SecondPanel" android:targetActivity="com.xrdesk.fixture.FixtureActivity"
+            android:exported="true" android:label="Catalog Second Panel">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".Immersive" android:targetActivity="com.xrdesk.fixture.FixtureActivity"
+            android:exported="true" android:label="Catalog VR">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+                <category android:name="com.oculus.intent.category.VR" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+</manifest>
