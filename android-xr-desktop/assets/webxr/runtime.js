@@ -9,6 +9,58 @@
     let pendingDisplay;
     const display = window.xrDeskDisplay;
     const externalPage = location.origin !== "https://xrdesk.local";
+
+    // Chromium keeps reporting the glass touchscreen even when the browser
+    // presents a desktop UA. Some sites then classify the device as a tablet
+    // and hide their WebXR entry point. Present the input profile of a desktop
+    // browser to external pages so the WebXR path stays reachable.
+    if (externalPage) {
+        try {
+            Object.defineProperty(Navigator.prototype, 'maxTouchPoints', {
+                configurable: true, get: () => 0
+            });
+            Object.defineProperty(Navigator.prototype, 'msMaxTouchPoints', {
+                configurable: true, get: () => 0
+            });
+        } catch (error) {}
+        try {
+            if (typeof NavigatorUAData !== 'undefined') {
+                Object.defineProperty(NavigatorUAData.prototype, 'mobile', {
+                    configurable: true, get: () => false
+                });
+            }
+        } catch (error) {}
+        const originalMatchMedia = window.matchMedia.bind(window);
+        window.matchMedia = query => {
+            const list = originalMatchMedia(query);
+            let matches;
+            if (/(?:any-)?pointer\s*:\s*coarse|(?:any-)?hover\s*:\s*none/i.test(query)) {
+                matches = false;
+            } else if (/(?:any-)?pointer\s*:\s*fine|(?:any-)?hover\s*:\s*hover/i.test(query)) {
+                matches = true;
+            }
+            if (matches !== undefined) {
+                try {
+                    Object.defineProperty(list, 'matches', {
+                        configurable: true, get: () => matches
+                    });
+                } catch (error) {}
+            }
+            return list;
+        };
+        for (let proto = window; proto; proto = Object.getPrototypeOf(proto)) {
+            try {
+                if (Object.prototype.hasOwnProperty.call(proto, 'ontouchstart')) {
+                    delete proto.ontouchstart;
+                }
+            } catch (error) {}
+        }
+        console.log('XR Desk desktop input touch=' + navigator.maxTouchPoints
+                + ' coarse=' + matchMedia('(pointer: coarse)').matches
+                + ' fine=' + matchMedia('(pointer: fine)').matches
+                + ' mobile=' + (navigator.userAgentData ? navigator.userAgentData.mobile : 'none'));
+    }
+
     if (display) display.onmessage = event => {
         if (!pendingDisplay) return;
         pendingDisplay(event.data);

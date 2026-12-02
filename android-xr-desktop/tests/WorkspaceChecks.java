@@ -993,9 +993,12 @@ public final class WorkspaceChecks extends Instrumentation {
     private void checkExternalWebXr() throws Exception {
         // Launch from the drawer with the target URL already attached. Avoids the
         // external page's address editor and keeps the public sample isolated.
+        shell("logcat -c");
         shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse"
                 + " --es url https://immersive-web.github.io/webxr-samples/immersive-vr-session.html");
         awaitNode(glasses, "输入网址");
+        await("desktop input profile", 30_000, () -> shell("logcat -d -s XRDeskWebXR:I")
+                .contains("XR Desk desktop input touch=0 coarse=false"));
         await("accessibility service", 10_000, () -> onMain(() -> XrInputService.get() != null));
         SystemClock.sleep(15000);
         captureBrowserFeature("external-before");

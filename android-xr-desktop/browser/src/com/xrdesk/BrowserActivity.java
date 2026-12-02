@@ -39,6 +39,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.UserAgentMetadata;
+import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -1379,10 +1381,27 @@ public final class BrowserActivity extends Activity {
     }
 
     private static void useDesktopUserAgent(WebView view) {
-        Matcher chrome = CHROME_VERSION.matcher(view.getSettings().getUserAgentString());
+        android.webkit.WebSettings settings = view.getSettings();
+        Matcher chrome = CHROME_VERSION.matcher(settings.getUserAgentString());
         String browser = chrome.find() ? "Chrome/" + chrome.group(1) + " " : "";
-        view.getSettings().setUserAgentString("Mozilla/5.0 (X11; Linux x86_64) "
+        // Desktop sites can treat touch-enabled Linux as a tablet even with a desktop UA.
+        settings.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 + "AppleWebKit/537.36 (KHTML, like Gecko) " + browser + "Safari/537.36");
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            try {
+                WebSettingsCompat.setUserAgentMetadata(settings, new UserAgentMetadata.Builder(
+                        WebSettingsCompat.getUserAgentMetadata(settings))
+                        .setMobile(false)
+                        .setPlatform("Windows")
+                        .setPlatformVersion("10.0.0")
+                        .setArchitecture("x86")
+                        .setBitness(64)
+                        .setModel("")
+                        .build());
+            } catch (RuntimeException ignored) {
+                // The desktop UA string above is still enough for most sites.
+            }
+        }
     }
 
     private void addLinkLongPress(BrowserTab owner, WebView view) {
