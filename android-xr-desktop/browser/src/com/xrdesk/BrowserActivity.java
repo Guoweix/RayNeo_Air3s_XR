@@ -69,6 +69,9 @@ public final class BrowserActivity extends Activity {
     private static final String TEST_PAGE = ORIGIN + "/index.html";
     private static final String HOME = "https://www.google.com/";
     private static final int TAB_LIMIT = 3;
+    // 2D browser UI should converge near the display's virtual image instead of
+    // sitting at optical infinity. 64 px is roughly 2.5 m on the Air 3s panel.
+    private static final int UI_CONVERGENCE = 64;
     private static final String BOOKMARKS_KEY = "bookmarks";
     private static final String RECENT_VISITS_KEY = "recentVisits";
     private static final int RECENT_VISIT_LIMIT = 50;
@@ -1270,6 +1273,7 @@ public final class BrowserActivity extends Activity {
         LinearLayout eyes = new LinearLayout(this);
         eyes.setOrientation(LinearLayout.HORIZONTAL);
         int eyeCount = stereo ? 2 : 1;
+        int convergence = stereo ? UI_CONVERGENCE : 0;
         for (int eye = 0; eye < eyeCount; eye++) {
             boolean interactive = eye == 0;
             FrameLayout pane = new FrameLayout(this);
@@ -1277,6 +1281,7 @@ public final class BrowserActivity extends Activity {
                 pane.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             }
             LinearLayout card = buildExternalXrCard(interactive);
+            card.setTranslationX(eye == 0 ? convergence / 2f : -convergence / 2f);
             FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(-2, -2,
                     Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             box.bottomMargin = dp(22);
@@ -1615,7 +1620,9 @@ public final class BrowserActivity extends Activity {
     private final Paint pointerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final android.graphics.drawable.Drawable pointer = new android.graphics.drawable.Drawable() {
         @Override public void draw(Canvas canvas) {
-            drawPointer(canvas, pointerX, pointerY, stereo ? eyeWidth() : 0);
+            float converge = stereo ? UI_CONVERGENCE / 2f : 0;
+            drawPointer(canvas, pointerX + converge, pointerY,
+                    stereo ? eyeWidth() - UI_CONVERGENCE : 0);
         }
 
         @Override public void setAlpha(int alpha) { pointerPaint.setAlpha(alpha); }
