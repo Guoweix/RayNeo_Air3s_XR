@@ -34,10 +34,11 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     private final InputActions actions = new InputActions();
     private RuntimeClient runtime;
     private BrowserActivity browser;
-    private LinearLayout root, media, settings;
+    private PhoneControlPanel panel;
+    private LinearLayout media, settings, videoSettings;
     private Touchpad touchpad;
     private TextView status;
-    private Button input, play, settingsButton;
+    private Button input, play;
     private SeekBar progress;
     private boolean seeking;
     private boolean videoActive;
@@ -93,14 +94,6 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
             registerReceiver(commands, new IntentFilter("com.xrdesk.CMD"), android.Manifest.permission.DUMP, null);
         }
 
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(14), dp(8), dp(14), dp(8));
-        root.setBackgroundColor(0xff0d131b);
-        status = new TextView(this);
-        status.setText("等待眼镜外接屏");
-        root.addView(status);
-
         actions.register("pointer.move", (x, y) -> { if (browser != null && !gyroEnabled) browser.movePointer(x, y); });
         actions.register("pointer.click", (x, y) -> { if (browser != null) browser.clickPointer(); });
         actions.register("gesture.doubleTap", (x, y) -> {
@@ -121,25 +114,28 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         actions.register("text.input", (x, y) -> { if (browser != null) browser.requestTextInput(); });
 
         touchpad = new Touchpad(this, actions);
-        root.addView(touchpad, new LinearLayout.LayoutParams(-1, 0, 1));
-        media = new LinearLayout(this);
-        media.setOrientation(LinearLayout.VERTICAL);
+        panel = new PhoneControlPanel(this, touchpad, "VR 浏览器设置", "关闭设置",
+                () -> panel.showSettings(false));
+        status = panel.status;
+        status.setText("等待眼镜外接屏");
+        panel.addAction("返回", false, () -> actions.send("navigation.back"));
+        input = panel.addAction("输入", true, () -> actions.send("text.input"));
+        panel.addAction("回正", false, () -> actions.send("tracking.recenter"));
+        panel.addAction("设置", false, () -> {
+            if (dismissEditor != null) dismissEditor.run();
+            touchpad.cancel();
+            panel.showSettings(true);
+        });
+        panel.addAction("退出", false, () -> actions.send("session.exit"));
+        media = panel.controlsSlot;
         media.setVisibility(View.GONE);
-        root.addView(media);
         buildMedia();
-        LinearLayout buttons = new LinearLayout(this);
-        button(buttons, "返回", () -> actions.send("navigation.back"));
-        input = button(buttons, "输入", () -> actions.send("text.input"));
-        button(buttons, "回正", () -> actions.send("tracking.recenter"));
-        settingsButton = button(buttons, "设置", this::toggleSettings);
-        button(buttons, "退出", () -> actions.send("session.exit"));
-        root.addView(buttons);
-        settings = new LinearLayout(this);
-        settings.setOrientation(LinearLayout.VERTICAL);
-        settings.setVisibility(View.GONE);
-        root.addView(settings);
+        settings = addSettingsSection();
+        videoSettings = addSettingsSection();
         renderSettings();
-        setContentView(root);
+        getWindow().setStatusBarColor(PhoneControlPanel.BACKGROUND);
+        getWindow().setNavigationBarColor(PhoneControlPanel.BACKGROUND);
+        setContentView(panel);
         inputAvailable(false);
         requestDisplay();
     }
@@ -326,7 +322,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         InputMethodManager ime = getSystemService(InputMethodManager.class);
         dismissEditor = () -> {
             ime.hideSoftInputFromWindow(field.getWindowToken(), 0);
-            root.removeView(editor);
+            panel.removeEditor(editor);
             dismissEditor = null;
             inputAvailable(browser != null);
         };
@@ -341,7 +337,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
             confirm.run();
             return true;
         });
-        root.addView(editor, 1);
+        panel.addEditor(editor);
         inputAvailable(false);
         field.requestFocus();
         field.postDelayed(() -> ime.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT), 100);
@@ -349,7 +345,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
 
     void fallbackIfImeHidden(Runnable fallback) {
         handler.postDelayed(() -> {
-            WindowInsets insets = root.getRootWindowInsets();
+            WindowInsets insets = panel.getRootWindowInsets();
             if (!ending && dismissEditor == null && (insets == null
                     || !insets.isVisible(WindowInsets.Type.ime()))) fallback.run();
         }, 650);
@@ -407,24 +403,27 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         media.addView(progress);
     }
 
-    private void toggleSettings() {
-        boolean show = settings.getVisibility() != View.VISIBLE;
-        settings.setVisibility(show ? View.VISIBLE : View.GONE);
-        settingsButton.setText(show ? "关闭设置" : "设置");
+    private LinearLayout addSettingsSection() {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        panel.settingsSlot.addView(section);
+        return section;
     }
 
     private void renderSettings() {
+        panel.setGyroEnabled(gyroEnabled);
         settings.removeAllViews();
+        videoSettings.removeAllViews();
         button(settings, gyroEnabled ? "陀螺仪指针：开" : "陀螺仪指针：关", () -> {
             gyroEnabled = !gyroEnabled;
             inputSettings.setGyro(gyroEnabled);
             gyro.setListening(gyroEnabled && gyro.isAvailable());
             renderSettings();
         });
-        TextView sensitivity = new TextView(this);
-        sensitivity.setText("陀螺仪灵敏度");
+        TextView sensitivity = PhoneControlPanel.label(this, "陀螺仪灵敏度", 14, PhoneControlPanel.TEXT);
         settings.addView(sensitivity);
         SeekBar slider = new SeekBar(this);
+        slider.setContentDescription("陀螺仪灵敏度");
         slider.setMax(8);
         slider.setProgress(gyroSensitivity);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -439,30 +438,29 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         });
         settings.addView(slider);
         if (videoActive) {
-            button(settings, "快进步长：" + seekStep + " 秒", () -> {
+            button(videoSettings, "快进步长：" + seekStep + " 秒", () -> {
                 seekStep = seekStep == 5 ? 15 : seekStep == 15 ? 30 : 5;
                 getPreferences(MODE_PRIVATE).edit().putInt("seek-step", seekStep).apply();
                 renderSettings();
             });
-            button(settings, videoGesture ? "双指轻点播放或暂停：开" : "双指轻点播放或暂停：关", () -> {
+            button(videoSettings, videoGesture ? "双指轻点播放或暂停：开" : "双指轻点播放或暂停：关", () -> {
                 videoGesture = !videoGesture;
                 getPreferences(MODE_PRIVATE).edit().putBoolean("video-gesture", videoGesture).apply();
                 updateMediaActions();
                 renderSettings();
             });
-            button(settings, "显示或隐藏触控板", () ->
-                    touchpad.setVisibility(touchpad.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+            button(videoSettings, "显示或隐藏触控板", () -> panel.setPadVisible(!panel.isPadVisible()));
         } else {
-            touchpad.setVisibility(View.VISIBLE);
+            panel.setPadVisible(true);
         }
     }
 
     private Button button(LinearLayout parent, String label, Runnable operation) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setOnClickListener(view -> operation.run());
+        Button button = PhoneControlPanel.button(this, label, PhoneControlPanel.BUTTON, PhoneControlPanel.TEXT, operation);
         int width = parent.getOrientation() == LinearLayout.HORIZONTAL ? 0 : -1;
-        parent.addView(button, new LinearLayout.LayoutParams(width, -2, width == 0 ? 1 : 0));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(width, dp(48), width == 0 ? 1 : 0);
+        if (parent.getChildCount() > 0 && width == 0) size.setMarginStart(dp(6));
+        parent.addView(button, size);
         return button;
     }
 
@@ -478,7 +476,10 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         else finishSession();
     }
 
-    @Override public void onBackPressed() { actions.send("navigation.back"); }
+    @Override public void onBackPressed() {
+        if (panel.isSettingsOpen()) panel.showSettings(false);
+        else actions.send("navigation.back");
+    }
 
     @Override protected void onResume() {
         super.onResume();

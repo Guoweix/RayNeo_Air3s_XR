@@ -22,8 +22,6 @@ final class Touchpad extends View {
         super(context);
         this.actions = actions;
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
-        setBackgroundColor(0xff243d57);
-        setContentDescription("XR 触控板");
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {

@@ -12,11 +12,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.PointF;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
 import android.view.Gravity;
-import android.widget.FrameLayout;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,7 +28,6 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.SeekBar;
 import android.widget.RadioButton;
@@ -109,14 +104,15 @@ public class MainActivity extends Activity {
     private Button connectionButton;
     private Button desktopButton;
     private Button inputButton;
+    private Button screenshotButton;
+    private boolean takingScreenshot;
     private boolean phoneResumed;
     private boolean keyboardRequested;
     private boolean restoringNativeEditor;
     private float editorX, editorY;
     private AccessibilityNodeInfo selectedField;
     private long inputSelection;
-    private View touchpadPage;
-    private View settingsPage;
+    private PhoneControlPanel panel;
     private Button settingsButton;
     private TextView accessibilityStatus;
     private boolean settingsOpen;
@@ -130,7 +126,6 @@ public class MainActivity extends Activity {
     private InputSettings pointerPreferences;
     private PhoneGyroMouse phoneGyro;
     private Button gyroResetButton;
-    private TextView padLabel;
     private final EnumMap<Action, Button> bindingButtons = new EnumMap<>(Action.class);
 
     private final Handler ui = new Handler();
@@ -299,113 +294,31 @@ public class MainActivity extends Activity {
     // ---- UI ------------------------------------------------------------------
 
     private void buildUi() {
-        int background = 0xff0d131b;
-        getWindow().setStatusBarColor(background);
-        getWindow().setNavigationBarColor(background);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(14), dp(8), dp(14), dp(8));
-        root.setBackgroundColor(background);
-
-        statusView = label("", 13, 0xffa6b8ca);
-        statusView.setPadding(0, 0, 0, 0);
-        statusView.setMaxLines(1);
-        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-
-
-        LinearLayout actions = new LinearLayout(this);
-        settingsButton = action("设置", 0xff202c3a, 0xffd8e4ef, new Runnable() {
-            @Override public void run() { showSettings(true); }
+        getWindow().setStatusBarColor(PhoneControlPanel.BACKGROUND);
+        getWindow().setNavigationBarColor(PhoneControlPanel.BACKGROUND);
+        touchpad = new View(this);
+        touchpad.setOnTouchListener((view, event) -> onPadTouch(event));
+        panel = new PhoneControlPanel(this, touchpad, "XR Desk 设置", "返回触控板",
+                () -> showSettings(false));
+        statusView = panel.status;
+        connectionButton = panel.addAction("连接眼镜", true, () -> {
+            if (deskRequested) stopDesk();
+            else startDesk();
         });
-        connectionButton = action("连接眼镜", 0xff73d3c8, 0xff122527, new Runnable() {
-            @Override
-            public void run() {
-                if (deskRequested) stopDesk();
-                else startDesk();
-            }
+        desktopButton = panel.addAction("打开桌面", false, this::bringDesktop);
+        settingsButton = panel.addAction("设置", false, () -> showSettings(true));
+        inputButton = panel.addAction("输入", true, this::showPhoneInput);
+        screenshotButton = panel.addAction("截屏", false, this::takeGlassesScreenshot);
+        gyroResetButton = panel.addStatusAction("复位", () -> {
+            resetPad();
+            phoneGyro.recenter();
         });
-        desktopButton = action("打开桌面", 0xff202c3a, 0xffedf3f9, new Runnable() {
-            @Override
-            public void run() {
-                bringDesktop();
-            }
-        });
-        actions.addView(connectionButton, new LinearLayout.LayoutParams(0, dp(48), 1));
-        LinearLayout.LayoutParams desktopSize = new LinearLayout.LayoutParams(0, dp(48), 1);
-        desktopSize.setMarginStart(dp(6));
-        actions.addView(desktopButton, desktopSize);
-        LinearLayout.LayoutParams settingsSize = new LinearLayout.LayoutParams(0, dp(48), 1);
-        settingsSize.setMarginStart(dp(6));
-        actions.addView(settingsButton, settingsSize);
-        inputButton = action("输入", 0xff73d3c8, 0xff122527, new Runnable() {
-            @Override
-            public void run() {
-                showPhoneInput();
-            }
-        });
-        LinearLayout.LayoutParams inputSize = new LinearLayout.LayoutParams(0, dp(48), 1);
-        inputSize.setMarginStart(dp(6));
-        actions.addView(inputButton, inputSize);
-        root.addView(actions);
-
-        statusView.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout statusRow = new LinearLayout(this);
-        statusRow.addView(statusView, new LinearLayout.LayoutParams(0, -1, 1));
-        gyroResetButton = action("复位", 0xff202c3a, 0xffedf3f9, new Runnable() {
-            @Override public void run() {
-                resetPad();
-                phoneGyro.recenter();
-            }
-        });
-        statusRow.addView(gyroResetButton, new LinearLayout.LayoutParams(dp(64), -1));
-        root.addView(statusRow, new LinearLayout.LayoutParams(-1, dp(44)));
-
-        FrameLayout pad = new FrameLayout(this);
-        touchpad = pad;
-        pad.setContentDescription("XR 触控板");
-        pad.setBackground(surface(0xff17202c, 22, 0xff314255));
-        padLabel = label("触控板", 17, 0xff8298af);
-        padLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        pad.addView(padLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        pad.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View view, MotionEvent event) {
-                return onPadTouch(event);
-            }
-        });
-        root.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        FrameLayout pages = new FrameLayout(this);
-        touchpadPage = root;
-        settingsPage = buildSettingsPage(background);
-        settingsPage.setVisibility(View.GONE);
-        pages.addView(touchpadPage, new FrameLayout.LayoutParams(-1, -1));
-        pages.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
-        setContentView(pages);
+        populateSettings(panel.settingsSlot);
+        setContentView(panel);
         refreshControls();
     }
 
-    private View buildSettingsPage(int background) {
-        LinearLayout screen = new LinearLayout(this);
-        screen.setOrientation(LinearLayout.VERTICAL);
-        screen.setBackgroundColor(background);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(14), dp(8), dp(14), dp(16));
-        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
-
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(14), dp(8), dp(14), 0);
-        header.addView(label("XR Desk 设置", 22, 0xffedf3f9), new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(action("返回触控板", 0xff202c3a, 0xffedf3f9, new Runnable() {
-            @Override public void run() { showSettings(false); }
-        }), new LinearLayout.LayoutParams(-2, dp(48)));
-        screen.addView(header, new LinearLayout.LayoutParams(-1, dp(60)));
-        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
+    private void populateSettings(LinearLayout page) {
         addSettingsHeading(page, "无障碍");
         accessibilityStatus = addSettingsDescription(page, "");
         page.addView(action("打开无障碍设置", 0xff202c3a, 0xffedf3f9, new Runnable() {
@@ -427,7 +340,7 @@ public class MainActivity extends Activity {
             wirelessBackSwitch.setTextColor(0xffd8e4ef);
             wirelessBackSwitch.setTextSize(14);
             wirelessBackSwitch.setPadding(dp(8), 0, dp(8), 0);
-            wirelessBackSwitch.setBackground(surface(0xff17202c, 12, 0xff314255));
+            wirelessBackSwitch.setBackground(PhoneControlPanel.surface(this, 0xff17202c, 12, 0xff314255));
             wirelessBackSwitch.setContentDescription("副屏返回助手");
             wirelessBackSwitch.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View view) { toggleWirelessBack(); }
@@ -465,7 +378,6 @@ public class MainActivity extends Activity {
             }
         }), new LinearLayout.LayoutParams(-1, dp(48)));
         refreshGestureBindings();
-        return screen;
     }
 
     private RadioButton addBindingProfile(RadioGroup profiles, String title) {
@@ -581,8 +493,7 @@ public class MainActivity extends Activity {
         settingsOpen = open;
         clearInputSelection();
         resetPad();
-        touchpadPage.setVisibility(open ? View.GONE : View.VISIBLE);
-        settingsPage.setVisibility(open ? View.VISIBLE : View.GONE);
+        panel.showSettings(open);
         if (!open) settingsButton.requestFocus();
         refreshControls();
     }
@@ -594,39 +505,11 @@ public class MainActivity extends Activity {
     }
 
     private TextView label(String text, int size, int color) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
+        return PhoneControlPanel.label(this, text, size, color);
     }
 
-    private Button action(String title, int background, int textColor, final Runnable action) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setPadding(dp(4), 0, dp(4), 0);
-        button.setMaxLines(1);
-        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        button.setText(title);
-        button.setTextColor(textColor);
-        button.setStateListAnimator(null);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff),
-                surface(background, 14, 0), null));
-        button.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                action.run();
-            }
-        });
-        return button;
-    }
-
-    private GradientDrawable surface(int fill, int radius, int stroke) {
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(fill);
-        background.setCornerRadius(dp(radius));
-        if (stroke != 0) background.setStroke(dp(1), stroke);
-        return background;
+    private Button action(String title, int background, int textColor, Runnable operation) {
+        return PhoneControlPanel.button(this, title, background, textColor, operation);
     }
 
     private int dp(int value) {
@@ -639,8 +522,9 @@ public class MainActivity extends Activity {
         connectionButton.setText(connected ? "断开连接" : deskRequested ? "取消连接" : "连接眼镜");
         desktopButton.setEnabled(connected);
         desktopButton.setAlpha(connected ? 1f : 0.5f);
+        updateScreenshotButton();
         gyroResetButton.setVisibility(gyroEnabled ? View.VISIBLE : View.GONE);
-        padLabel.setText(gyroEnabled ? "陀螺仪模式 · 点按和手势" : "触控板");
+        panel.setGyroEnabled(gyroEnabled);
         updateGyroListening();
         updateInputButton();
         updateKeyboardMode();
@@ -649,6 +533,27 @@ public class MainActivity extends Activity {
         else statusView.setText(deskRequested ? "等待眼镜连接…" : "眼镜未连接");
         accessibilityStatus.setText(inputReady ? "XR Desk Input 已启用" : "XR Desk Input 未启用");
         refreshBackSwitch();
+    }
+
+    private void updateScreenshotButton() {
+        boolean ready = targetDisplayId > Display.DEFAULT_DISPLAY && XrInputService.get() != null
+                && !takingScreenshot;
+        screenshotButton.setEnabled(ready);
+        screenshotButton.setAlpha(ready ? 1f : 0.5f);
+    }
+
+    private void takeGlassesScreenshot() {
+        XrInputService service = XrInputService.get();
+        int display = targetDisplayId;
+        if (service == null || display <= Display.DEFAULT_DISPLAY || takingScreenshot) return;
+        takingScreenshot = true;
+        updateScreenshotButton();
+        DeskScreenshot.capture(service, display, message -> {
+            if (isDestroyed()) return;
+            takingScreenshot = false;
+            updateScreenshotButton();
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
+        });
     }
 
     private void refreshBackSwitch() {

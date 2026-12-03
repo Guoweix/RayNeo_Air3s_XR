@@ -96,11 +96,25 @@
         WebGLRenderingContext.prototype.makeXRCompatible = makeCompatible;
     }
 
-    const displayProfile = JSON.parse(window.xrDeskPose?.displayProfile?.() ?? 'null');
-    const eyeOffset = displayProfile?.eyeOffset ?? 0.032;
     const identity = { w: 1, x: 0, y: 0, z: 0 };
 
     let lastOrientation = identity;
+
+    function readDisplayProfile() {
+        const profile = JSON.parse(window.xrDeskPose?.displayProfile?.() ?? 'null');
+        const eyeWidth = profile?.eyeWidth || 1920;
+        const eyeHeight = profile?.eyeHeight || 1080;
+        const aspect = eyeWidth / eyeHeight;
+        const verticalTangent = Math.tan(46 * Math.PI / 360) / Math.hypot(aspect, 1);
+        const projectionScale = (degrees, fallbackTangent) =>
+            1 / (degrees > 0 && degrees < 180 ? Math.tan(degrees * Math.PI / 360) : fallbackTangent);
+        return {
+            eyeWidth, eyeHeight,
+            eyeOffset: profile?.eyeOffset ?? 0.032,
+            projectionX: projectionScale(profile?.horizontalFovDegrees, verticalTangent * aspect),
+            projectionY: projectionScale(profile?.verticalFovDegrees, verticalTangent)
+        };
+    }
 
     function sampleOrientation() {
         const pose = JSON.parse(window.xrDeskPose?.read() ?? 'null');
@@ -111,7 +125,9 @@
         return lastOrientation;
     }
 
-    function eyeView(eye, offset, { w, x, y, z }, { depthNear: near, depthFar: far }) {
+    function eyeView(eye, { eyeOffset, projectionX, projectionY }, { w, x, y, z },
+            { depthNear: near, depthFar: far }) {
+        const offset = eye === 'left' ? -eyeOffset : eyeOffset;
         const xx = 1 - 2 * (y * y + z * z), xy = 2 * (x * y - w * z), xz = 2 * (x * z + w * y);
         const yx = 2 * (x * y + w * z), yy = 1 - 2 * (x * x + z * z), yz = 2 * (y * z - w * x);
         const zx = 2 * (x * z - w * y), zy = 2 * (y * z + w * x), zz = 1 - 2 * (x * x + y * y);
@@ -123,7 +139,7 @@
             xx, xy, xz, 0, yx, yy, yz, 0, zx, zy, zz, 0, -offset, 0, 0, 1
         ]);
         const projectionMatrix = new Float32Array([
-            displayProfile?.projectionX ?? 1080 / 960, 0, 0, 0, 0, 1, 0, 0, 0, 0, (far + near) / (near - far), -1,
+            projectionX, 0, 0, 0, 0, projectionY, 0, 0, 0, 0, (far + near) / (near - far), -1,
             0, 0, 2 * far * near / (near - far), 0
         ]);
         const position = { x: xx * offset, y: yx * offset, z: zx * offset, w: 1 };
@@ -147,8 +163,9 @@
             this.gl = gl;
             const requested = options.framebufferScaleFactor ?? 1;
             const scale = Number.isFinite(requested) ? Math.max(0.25, Math.min(1, requested)) : 1;
-            this.framebufferWidth = 2 * Math.round(960 * scale);
-            this.framebufferHeight = Math.round(1080 * scale);
+            const { eyeWidth, eyeHeight } = session.displayProfile;
+            this.framebufferWidth = 2 * Math.round(eyeWidth * scale);
+            this.framebufferHeight = Math.round(eyeHeight * scale);
             this.canvas = gl.canvas;
             this.previousStyle = externalPage ? {
                 position: this.canvas.style.position, left: this.canvas.style.left,
@@ -318,6 +335,7 @@
         constructor() {
             super();
             this.mode = 'immersive-vr';
+            this.displayProfile = readDisplayProfile();
             this.renderState = { baseLayer: null, depthNear: 0.05, depthFar: 100 };
             this.inputSources = [];
             this.layers = new Set();
@@ -371,8 +389,8 @@
                 getViewerPose: space => {
                     if (this !== activeSession || !this.spaces.has(space)) return null;
                     const relativePose = this.spaces.get(space) === 'local' ? pose : identity;
-                    return { views: [eyeView('left', -eyeOffset, relativePose, this.renderState),
-                        eyeView('right', eyeOffset, relativePose, this.renderState)] };
+                    return { views: [eyeView('left', this.displayProfile, relativePose, this.renderState),
+                        eyeView('right', this.displayProfile, relativePose, this.renderState)] };
                 }
             };
             for (const handle of handles) {

@@ -493,6 +493,14 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkBrowserWorkspaceSwitch() throws Exception {
+        awaitNode(0, "XR 触控板");
+        tapPhoneControl("设置");
+        awaitNode(0, "XR Desk 设置");
+        awaitNode(0, "副屏返回助手");
+        require(findNode(0, "XR 触控板") == null, "Desk touchpad was exposed behind settings");
+        tapPhoneControl("返回触控板");
+        awaitNode(0, "XR 触控板");
+        passed("Desk-specific settings appeared in the shared panel");
         launchBrowserFromGrid();
         String details = "https://xrdesk.local/details.html";
         openAddressForInputCheck(details);
@@ -842,10 +850,30 @@ public final class WorkspaceChecks extends Instrumentation {
         shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + url);
         awaitNode(glasses, "180° Stereo Video");
         awaitBrowserWidth(1920);
+        awaitNode(0, "XR 触控板");
+        require(findNode(0, "播放进度") == null, "Inactive video exposed playback controls");
+        tapPhoneControl("设置");
+        awaitNode(0, "VR 浏览器设置");
+        awaitNode(0, "陀螺仪灵敏度");
+        require(findNode(0, "显示或隐藏触控板") == null, "Inactive video exposed settings");
+        tapPhoneControl("关闭设置");
         click(glasses, "Play in VR");
         awaitBrowserWidth(3840);
         await("SBS video frame", 90_000, () -> videoLog().contains("first SBS frame 3840x1920"));
         awaitNode(0, "暂停");
+        awaitNode(0, "播放进度");
+        tapPhoneControl("设置");
+        awaitNode(0, "VR 浏览器设置");
+        require(findNode(0, "XR 触控板") == null, "Touchpad was exposed behind settings");
+        tapPhoneControl("显示或隐藏触控板");
+        tapPhoneControl("关闭设置");
+        awaitNode(0, "播放进度");
+        require(findNode(0, "XR 触控板") == null, "Video settings did not hide the touchpad");
+        tapPhoneControl("设置");
+        tapPhoneControl("显示或隐藏触控板");
+        tapPhoneControl("关闭设置");
+        awaitNode(0, "XR 触控板");
+        passed("browser media controls and settings entered their shared panel slots");
         tapPhoneControl("暂停");
         awaitNode(0, "播放");
         tapVideoControl("Exit VR");

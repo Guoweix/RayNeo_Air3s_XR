@@ -184,7 +184,8 @@ async function start() {
                         const leftCenter = targetCenter(gl, layer.getViewport(left));
                         const rightCenter = targetCenter(gl, layer.getViewport(right));
                         assert(leftCenter - rightCenter > 30, 'Missing rendered stereo disparity');
-                        report('PASS immersive-vr frame; SBS 1920x1080; target centers left='
+                        report('PASS immersive-vr frame; SBS ' + layer.framebufferWidth + 'x'
+                            + layer.framebufferHeight + '; target centers left='
                             + leftCenter + ' right=' + rightCenter);
                     }
                 } else if (frames === 12) {

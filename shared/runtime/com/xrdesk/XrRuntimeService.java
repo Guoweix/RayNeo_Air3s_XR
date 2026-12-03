@@ -238,7 +238,10 @@ public final class XrRuntimeService extends Service {
                 state.putInt("eyeWidth", mode.getPhysicalWidth() / (isStereo(display) ? 2 : 1));
                 state.putInt("eyeHeight", mode.getPhysicalHeight());
                 state.putFloat("eyeOffset", 0.032f);
-                state.putFloat("projectionX", 1080f / 960);
+                state.putString("profileId", GlassesDisplayProfile.ID);
+                state.putFloat("horizontalFovDegrees", GlassesDisplayProfile.HORIZONTAL_FOV);
+                state.putFloat("verticalFovDegrees", GlassesDisplayProfile.VERTICAL_FOV);
+                state.putBoolean("calibrated", GlassesDisplayProfile.CALIBRATED);
             }
         }
         return state;

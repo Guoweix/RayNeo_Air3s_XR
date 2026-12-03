@@ -196,9 +196,6 @@ async function start() {
         let frames = 0;
         let textureWidth = 0;
         const matrix = new Float32Array(9);
-        // The compositor stretches the SBS framebuffer to the WebView. Use the displayed
-        // eye aspect for the video projection, including when the framebuffer is downscaled.
-        const eyeAspect = window.innerWidth / (2 * window.innerHeight);
         function render(time, frame) {
             try {
                 gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
@@ -223,8 +220,7 @@ async function start() {
                     const m = view.transform.matrix;
                     matrix.set([m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]);
                     gl.uniformMatrix3fv(rotation, false, matrix);
-                    const verticalScale = view.projectionMatrix[5];
-                    gl.uniform2f(scale, verticalScale / eyeAspect, verticalScale);
+                    gl.uniform2f(scale, view.projectionMatrix[0], view.projectionMatrix[5]);
                     gl.uniform1f(eye, view.eye === 'left' ? 0 : 1);
                     gl.drawArrays(gl.TRIANGLES, 0, 3);
                 }

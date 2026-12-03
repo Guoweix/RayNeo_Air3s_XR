@@ -10,6 +10,7 @@
         <package android:name="com.xrdesk" />
     </queries>
     <application android:label="VR 浏览器" android:debuggable="true"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name="com.xrdesk.BrowserControlsActivity" android:exported="true"
             android:launchMode="singleTask" android:configChanges="orientation|screenSize|keyboardHidden">

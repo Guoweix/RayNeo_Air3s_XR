@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebXR geometry test</title>
+<button id="enter">Enter VR</button>
+<canvas id="output"></canvas>
+<script>
+'use strict';
+
+const canvas = document.querySelector('#output');
+const enter = document.querySelector('#enter');
+
+function createProgram(gl) {
+    const program = gl.createProgram();
+    const sources = [
+        [gl.VERTEX_SHADER, `#version 300 es
+            void main() {
+                vec2 point = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+                gl_Position = vec4(point * 2.0 - 1.0, 0.0, 1.0);
+            }`],
+        [gl.FRAGMENT_SHADER, `#version 300 es
+            precision highp float;
+            uniform vec4 viewport;
+            uniform vec2 projection;
+            out vec4 color;
+            void main() {
+                vec2 clip = (gl_FragCoord.xy - viewport.xy) / viewport.zw * 2.0 - 1.0;
+                vec2 circle = (clip - vec2(-0.44, 0.0)) / projection;
+                vec2 grid = (clip - vec2(0.44, 0.0)) / projection;
+                color = vec4(0.02, 0.04, 0.09, 1.0);
+                if (length(circle) < 0.065) color = vec4(0.90, 0.19, 0.10, 1.0);
+                if (max(abs(grid.x), abs(grid.y)) <= 0.09) {
+                    vec2 line = abs(fract(grid / 0.045 + 0.5) - 0.5) * 0.045;
+                    if (min(line.x, line.y) < 0.002 || max(abs(grid.x), abs(grid.y)) > 0.082) {
+                        color = vec4(0.09, 0.86, 0.23, 1.0);
+                    }
+                }
+            }`]
+    ];
+    for (const [type, source] of sources) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+        gl.attachShader(program, shader);
+        gl.deleteShader(shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+    return program;
+}
+
+enter.onclick = async () => {
+    try {
+        const session = await navigator.xr.requestSession('immersive-vr');
+        const gl = canvas.getContext('webgl2', {antialias: false, alpha: false});
+        const requestedScale = Number(new URL(location.href).searchParams.get('scale') || 0.5);
+        const layer = new XRWebGLLayer(session, gl, {framebufferScaleFactor: requestedScale});
+        const space = await session.requestReferenceSpace('viewer');
+        session.updateRenderState({baseLayer: layer});
+        const program = createProgram(gl);
+        const projection = gl.getUniformLocation(program, 'projection');
+        const rect = gl.getUniformLocation(program, 'viewport');
+        session.requestAnimationFrame((time, frame) => {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+            gl.useProgram(program);
+            const eyes = frame.getViewerPose(space).views.map(view => {
+                const {x, y, width, height} = layer.getViewport(view);
+                gl.viewport(x, y, width, height);
+                const scales = [view.projectionMatrix[0], view.projectionMatrix[5]];
+                gl.uniform2f(projection, ...scales);
+                gl.uniform4f(rect, x, y, width, height);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                return {eye: view.eye, viewport: [x, y, width, height], projection: scales,
+                    fov: scales.map(scale => 2 * Math.atan(1 / scale) * 180 / Math.PI)};
+            });
+            window.geometryResult = {eyes, profile: JSON.parse(xrDeskPose.displayProfile()), requestedScale};
+        });
+        window.exitGeometry = () => session.end();
+    } catch (error) {
+        window.geometryError = String(error);
+    }
+};
+</script>

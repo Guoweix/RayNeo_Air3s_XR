@@ -155,8 +155,13 @@ final class RuntimeClient {
                             profile = "{\"eyeWidth\":" + state.getInt("eyeWidth")
                                     + ",\"eyeHeight\":" + state.getInt("eyeHeight")
                                     + ",\"eyeOffset\":" + state.getFloat("eyeOffset", 0.032f)
-                                    + ",\"projectionX\":" + state.getFloat("projectionX", 1.125f)
-                                    + ",\"calibrated\":false}";
+                                    + ",\"profileId\":" + org.json.JSONObject.quote(
+                                            state.getString("profileId", GlassesDisplayProfile.ID))
+                                    + ",\"horizontalFovDegrees\":" + state.getFloat(
+                                            "horizontalFovDegrees", GlassesDisplayProfile.HORIZONTAL_FOV)
+                                    + ",\"verticalFovDegrees\":" + state.getFloat(
+                                            "verticalFovDegrees", GlassesDisplayProfile.VERTICAL_FOV)
+                                    + ",\"calibrated\":" + state.getBoolean("calibrated") + "}";
                         }
                     } else {
                         pose = "null";

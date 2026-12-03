@@ -108,8 +108,9 @@ echo "APK: $OUT/app-signed.apk"
 
 BROWSER="$OUT/browser"
 mkdir -p "$BROWSER/gen" "$BROWSER/classes" "$BROWSER/dex"
+"$BT/aapt2" compile --dir "$PROJ/browser/res" -o "$BROWSER/res.zip"
 "$BT/aapt2" link -I "$AJAR" --manifest "$PROJ/browser/AndroidManifest.xml" \
-    -A "$PROJ/assets" -o "$BROWSER/base.apk"
+    -A "$PROJ/assets" -o "$BROWSER/base.apk" "$BROWSER/res.zip"
 find "$PROJ/browser/src" "$PROJ/../shared/src" "$PROJ/../shared/runtime" -name '*.java' \
     > "$BROWSER/sources.txt"
 printf '%s\n' "$OUT/gen/com/xrdesk/IXrRuntime.java" >> "$BROWSER/sources.txt"

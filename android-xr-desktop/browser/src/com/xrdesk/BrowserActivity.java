@@ -173,7 +173,9 @@ public final class BrowserActivity extends Activity {
             @Override
             public WindowInsets onApplyWindowInsets(android.view.View view, WindowInsets insets) {
                 android.view.WindowInsetsController controller = view.getWindowInsetsController();
-                if (controller != null && insets.isVisible(WindowInsets.Type.systemBars())) {
+                // An external display can have a navigation bar without a status bar.
+                if (controller != null && (insets.isVisible(WindowInsets.Type.navigationBars())
+                        || insets.isVisible(WindowInsets.Type.statusBars()))) {
                     controller.hide(WindowInsets.Type.systemBars());
                 }
                 return insets;
@@ -1247,6 +1249,8 @@ public final class BrowserActivity extends Activity {
     }
 
     private void setBrowserChromeVisible(boolean visible) {
+        // Give the stereo canvas the entire output, even if this display reserves system bar insets.
+        getWindow().setDecorFitsSystemWindows(visible);
         int visibility = visible ? View.VISIBLE : View.GONE;
         toolbarRow.setVisibility(visibility);
         tabRow.setVisibility(visibility);
