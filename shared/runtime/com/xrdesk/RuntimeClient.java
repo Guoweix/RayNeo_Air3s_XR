@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.os.Build;
 import java.util.ArrayList;
 import java.util.List;
 import android.os.Binder;
@@ -15,6 +16,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.view.Surface;
 
 final class RuntimeClient {
     static final String DESK = "com.xrdesk";
@@ -28,6 +30,7 @@ final class RuntimeClient {
         void target(int display, boolean stereo);
         void unavailable(String reason);
         default void settingsChanged() {}
+        default void compositorChanged(int outputGeneration, boolean visible) {}
     }
 
     private final Context context;
@@ -36,6 +39,7 @@ final class RuntimeClient {
     private final Connection local;
     private final List<Connection> peers = new ArrayList<>();
     private final boolean immersive;
+    private final boolean composited;
     private boolean requestedStereo;
     private final Listener listener;
     private final Runnable poll = this::poll;
@@ -49,11 +53,23 @@ final class RuntimeClient {
     private boolean stereo;
     private long waitingSince;
     private long nextSettingsSync;
+    private int outputGeneration = -1;
+    private boolean visible;
     private final InputSettings settings;
 
     RuntimeClient(Context context, boolean immersive, boolean stereo, Listener listener) {
+        this(context, immersive, stereo, false, listener);
+    }
+
+    static RuntimeClient forCompositor(Context context, Listener listener) {
+        return new RuntimeClient(context, true, false, true, listener);
+    }
+
+    private RuntimeClient(Context context, boolean immersive, boolean stereo,
+            boolean composited, Listener listener) {
         this.context = context.getApplicationContext();
         this.immersive = immersive;
+        this.composited = composited;
         requestedStereo = stereo;
         settings = new InputSettings(context);
         this.listener = listener;
@@ -82,7 +98,9 @@ final class RuntimeClient {
         void bind() {
             Intent intent = new Intent(HOST_ACTION).setComponent(component);
             try {
-                bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
+                int flags = Context.BIND_AUTO_CREATE;
+                if (composited && Build.VERSION.SDK_INT >= 34) flags |= Context.BIND_ALLOW_ACTIVITY_STARTS;
+                bound = context.bindService(intent, this, flags);
             } catch (SecurityException denied) {
                 android.util.Log.w(XrRuntimeService.TAG, "Cannot bind " + component, denied);
             }
@@ -134,11 +152,12 @@ final class RuntimeClient {
                 if (ownsSession) {
                     waitingSince = now;
                     originalMode = state.getInt("originalMode", -1);
-                    if (immersive && state.getBoolean("requestedStereo") != requestedStereo
+                    if (immersive && !composited && state.getBoolean("requestedStereo") != requestedStereo
                             && host.setStereo(token, requestedStereo)) {
                         state = host.target(token);
                     }
-                } else if (!host.requestSession(token, immersive, requestedStereo, originalMode)
+                } else if (!(composited ? host.requestCompositedSession(token)
+                        : host.requestSession(token, immersive, requestedStereo, originalMode))
                         && now - waitingSince > 30_000) {
                     fail("眼镜正在使用中");
                     return;
@@ -172,6 +191,15 @@ final class RuntimeClient {
                         stereo = nextStereo;
                         listener.target(display, stereo);
                     }
+                    if (composited) {
+                        int generation = next >= 0 ? state.getInt("outputGeneration") : -1;
+                        boolean nextVisible = next >= 0 && state.getBoolean("visible");
+                        if (generation != outputGeneration || visible != nextVisible) {
+                            outputGeneration = generation;
+                            visible = nextVisible;
+                            listener.compositorChanged(outputGeneration, visible);
+                        }
+                    }
                 }
             }
         } catch (RemoteException dead) {
@@ -183,6 +211,11 @@ final class RuntimeClient {
             if (display >= 0) {
                 display = -1;
                 listener.target(-1, false);
+            }
+            if (composited && outputGeneration >= 0) {
+                outputGeneration = -1;
+                visible = false;
+                listener.compositorChanged(-1, false);
             }
         }
         if (!closed) handler.postDelayed(poll, immersive && display >= 0 ? 25 : 120);
@@ -206,7 +239,19 @@ final class RuntimeClient {
 
     // Called on the UI thread. Listener.target reports the actual mode once the display is available.
     void requestStereo(boolean stereo) {
-        if (!closed && immersive) requestedStereo = stereo;
+        if (!closed && immersive && !composited) requestedStereo = stereo;
+    }
+
+    // The caller releases its Surface wrapper and reacquires after compositorChanged reports a new generation.
+    // A null result means the renderer has not finished creating the input yet.
+    Surface compositorSurface(boolean stereo) {
+        try { return composited && host != null ? host.compositorSurface(token, stereo) : null; }
+        catch (RemoteException dead) { return null; }
+    }
+
+    boolean presentCompositedSession(boolean stereo) {
+        try { return composited && host != null && host.presentCompositedSession(token, stereo); }
+        catch (RemoteException dead) { return false; }
     }
 
     void recenter() {

@@ -1393,7 +1393,14 @@ public final class WorkspaceChecks extends Instrumentation {
         }
         require(findNode(0, "恢复默认").performAction(AccessibilityNodeInfo.ACTION_CLICK), "Reset was not clickable");
         scrollToSetting("拖动 · 单指轻点后按住");
+        Rect behavior = awaitNode(0, "打开工作区");
+        Rect selector = awaitNode(0, "打开工作区 · 三指上滑");
+        require(behavior.right <= selector.left && !findNode(0, "打开工作区").isClickable(),
+                "Behavior label should be outside the gesture selector");
         tapPhoneControl("打开工作区 · 三指上滑");
+        Rect option = awaitNode(0, "双指轻点");
+        require(option.left >= selector.left && option.right <= selector.right,
+                "Gesture list extended outside the selector column");
         tapPhoneControl("双指轻点");
         awaitNode(0, "手势已被绑定");
         tapPhoneControl("知道了");

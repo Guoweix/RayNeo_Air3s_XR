@@ -1,6 +1,7 @@
 package com.xrdesk;
 
 import android.app.Service;
+import android.app.ActivityOptions;
 import android.content.Intent;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
@@ -11,24 +12,36 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
+import android.view.Surface;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class XrRuntimeService extends Service {
     static final String TAG = "XrRuntime";
-    static final int VERSION = 3;
+    static final int VERSION = 4;
     static final String BIND_PERMISSION = "com.xrdesk.permission.XR_RUNTIME";
     static final int HOST_PORT = 34873;
+    private static volatile XrRuntimeService outputHost;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService modeWorker = Executors.newSingleThreadExecutor();
     private ServerSocket ownership;
     private InputSettings inputSettings;
     private Lease desk;
     private Lease xrApp;
+    private final Map<IBinder, Lease> composited = new HashMap<>();
+    private Lease visibleComposited;
+    private RuntimeStereoOutput output;
+    private RuntimeOutputActivity outputActivity;
+    private int outputDisplay = -1;
+    private int outputLaunch;
+    private int outputGeneration;
+    private boolean preparingOutput;
     private UsbImuPoseSource imu;
     private boolean switching;
     private boolean restoring;
@@ -44,7 +57,17 @@ public final class XrRuntimeService extends Service {
     };
 
     private synchronized void observeDisplay() {
-        if (switching) recordDisplay(findGlasses(this));
+        Display display = findGlasses(this);
+        if (switching) recordDisplay(display);
+        else if (!composited.isEmpty()) {
+            if (outputDisplay >= 0 && (display == null
+                    || outputDisplay != display.getDisplayId()
+                    || (!PhoneGyroMouse.isEmulator() && !isStereo(display)))) {
+                closeOutput();
+                stopTracking();
+            }
+            if (output == null && display != null) scheduleOutput();
+        }
     }
 
     @Override public void onCreate() {
@@ -58,6 +81,8 @@ public final class XrRuntimeService extends Service {
         final IBinder token;
         final int uid;
         boolean requestedStereo;
+        RuntimeStereoOutput.Input monoInput;
+        RuntimeStereoOutput.Input stereoInput;
         final Runnable prepare = () -> prepareXrApp(this);
         final String id = java.util.UUID.randomUUID().toString();
 
@@ -116,14 +141,16 @@ public final class XrRuntimeService extends Service {
 
         @Override public String pose(IBinder token) {
             synchronized (XrRuntimeService.this) {
-                return xrApp != null && xrApp == findLease(token, getCallingUid())
+                Lease lease = findLease(token, getCallingUid());
+                return lease != null && (lease == xrApp || lease == visibleComposited)
                         ? HeadPoseBridge.INSTANCE.read() : "null";
             }
         }
 
         @Override public void recenter(IBinder token) {
             synchronized (XrRuntimeService.this) {
-                if (xrApp != null && xrApp == findLease(token, getCallingUid())) HeadPoseBridge.INSTANCE.recenter();
+                Lease lease = findLease(token, getCallingUid());
+                if (lease != null && (lease == xrApp || lease == visibleComposited)) HeadPoseBridge.INSTANCE.recenter();
             }
         }
 
@@ -142,6 +169,31 @@ public final class XrRuntimeService extends Service {
             else if (operation == 2) HeadPoseBridge.INSTANCE.logStatus();
             else if (operation == 3) HeadPoseBridge.INSTANCE.recenter();
         }
+
+        @Override public boolean requestCompositedSession(IBinder token) {
+            return requestComposited(token, getCallingUid());
+        }
+
+        @Override public Surface compositorSurface(IBinder token, boolean stereo) {
+            synchronized (XrRuntimeService.this) {
+                Lease lease = findComposited(token, getCallingUid());
+                if (lease == null || output == null) return null;
+                RuntimeStereoOutput.Input input = inputFor(lease, stereo);
+                return input == null ? null : input.copySurface();
+            }
+        }
+
+        @Override public boolean presentCompositedSession(IBinder token, boolean stereo) {
+            synchronized (XrRuntimeService.this) {
+                Lease lease = findComposited(token, getCallingUid());
+                if (lease == null) return false;
+                lease.requestedStereo = stereo;
+                if (visibleComposited != lease) HeadPoseBridge.INSTANCE.clearRecenter();
+                visibleComposited = lease;
+                presentOutput();
+                return true;
+            }
+        }
     };
 
     @Override public IBinder onBind(Intent intent) { return binder; }
@@ -157,6 +209,7 @@ public final class XrRuntimeService extends Service {
                 return false;
             }
             ownership = candidate;
+            outputHost = this;
             inputSettings = new InputSettings(this);
             Log.i(TAG, "host=" + getPackageName());
             return true;
@@ -167,7 +220,7 @@ public final class XrRuntimeService extends Service {
     }
 
     private synchronized boolean request(IBinder token, int uid, boolean immersive, boolean stereo, int previousMode) {
-        if (ownership == null || token == null) return false;
+        if (ownership == null || token == null || !composited.isEmpty()) return false;
         Lease current = immersive ? xrApp : desk;
         if (current != null && current.token.equals(token) && current.uid == uid) return true;
         if (!immersive && current != null) return false;
@@ -218,6 +271,18 @@ public final class XrRuntimeService extends Service {
         if (lease == null) return state;
         state.putBoolean("registered", true);
         state.putString("session", lease.id);
+        if (composited.get(token) == lease) {
+            state.putBoolean("visible", lease == visibleComposited);
+            state.putBoolean("requestedStereo", lease.requestedStereo);
+            state.putInt("outputGeneration", outputGeneration);
+            if (output != null) {
+                state.putInt("display", outputDisplay);
+                state.putBoolean("stereo", true);
+                putEyeProfile(state, RuntimeStereoOutput.EYE_WIDTH, RuntimeStereoOutput.EYE_HEIGHT);
+            }
+            if (error != null) state.putString("error", error);
+            return state;
+        }
         if (originalStereo != null) state.putInt("originalMode", originalStereo ? 1 : 0);
         Display display = findGlasses(this);
         if (lease == xrApp) {
@@ -235,22 +300,156 @@ public final class XrRuntimeService extends Service {
             state.putBoolean("stereo", isStereo(display));
             if (lease == xrApp) {
                 Display.Mode mode = display.getMode();
-                state.putInt("eyeWidth", mode.getPhysicalWidth() / (isStereo(display) ? 2 : 1));
-                state.putInt("eyeHeight", mode.getPhysicalHeight());
-                state.putFloat("eyeOffset", 0.032f);
-                state.putString("profileId", GlassesDisplayProfile.ID);
-                state.putFloat("horizontalFovDegrees", GlassesDisplayProfile.HORIZONTAL_FOV);
-                state.putFloat("verticalFovDegrees", GlassesDisplayProfile.VERTICAL_FOV);
-                state.putBoolean("calibrated", GlassesDisplayProfile.CALIBRATED);
+                putEyeProfile(state, mode.getPhysicalWidth() / (isStereo(display) ? 2 : 1),
+                        mode.getPhysicalHeight());
             }
         }
         return state;
     }
 
     private Lease findLease(IBinder token, int uid) {
+        Lease composed = findComposited(token, uid);
+        if (composed != null) return composed;
         if (xrApp != null && xrApp.uid == uid && xrApp.token.equals(token)) return xrApp;
         if (desk != null && desk.uid == uid && desk.token.equals(token)) return desk;
         return null;
+    }
+
+    private static void putEyeProfile(Bundle state, int eyeWidth, int eyeHeight) {
+        state.putInt("eyeWidth", eyeWidth);
+        state.putInt("eyeHeight", eyeHeight);
+        state.putFloat("eyeOffset", 0.032f);
+        state.putString("profileId", GlassesDisplayProfile.ID);
+        state.putFloat("horizontalFovDegrees", GlassesDisplayProfile.HORIZONTAL_FOV);
+        state.putFloat("verticalFovDegrees", GlassesDisplayProfile.VERTICAL_FOV);
+        state.putBoolean("calibrated", GlassesDisplayProfile.CALIBRATED);
+    }
+
+    private Lease findComposited(IBinder token, int uid) {
+        Lease lease = composited.get(token);
+        return lease != null && lease.uid == uid ? lease : null;
+    }
+
+    private synchronized boolean requestComposited(IBinder token, int uid) {
+        if (ownership == null || token == null || desk != null || xrApp != null || restoring) return false;
+        if (composited.containsKey(token)) return findComposited(token, uid) != null;
+        Lease lease = new Lease(token, uid, false);
+        try {
+            token.linkToDeath(lease, 0);
+        } catch (RemoteException dead) {
+            return false;
+        }
+        if (composited.isEmpty()) error = null;
+        composited.put(token, lease);
+        Log.i(TAG, "composited session=" + lease.id + " registered");
+        if (output == null) scheduleOutput();
+        return true;
+    }
+
+    private void scheduleOutput() {
+        if (preparingOutput || switching || restoring) return;
+        preparingOutput = true;
+        handler.post(this::prepareOutput);
+    }
+
+    private synchronized void prepareOutput() {
+        preparingOutput = false;
+        if (composited.isEmpty() || outputDisplay >= 0 || switching || restoring) return;
+        Display display = findGlasses(this);
+        if (display == null) return;
+        error = null;
+        if (originalStereo == null) {
+            int saved = getSharedPreferences("runtime-device", MODE_PRIVATE).getInt(MODE_BEFORE_XR, -1);
+            originalStereo = saved < 0 ? isStereo(display) : saved != 0;
+            rememberOriginalMode();
+        }
+        if (isStereo(display) || PhoneGyroMouse.isEmulator()) {
+            finishSwitch(display);
+        } else {
+            switchMode(true);
+        }
+    }
+
+    private void openOutput(Display display) {
+        outputDisplay = display.getDisplayId();
+        int launch = ++outputLaunch;
+        Intent intent = new Intent(this, RuntimeOutputActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                .putExtra("launch", launch);
+        ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(outputDisplay);
+        try {
+            startActivity(intent, options.toBundle());
+            handler.postDelayed(() -> checkOutputLaunch(launch), 8_000);
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Cannot start stereo output", failure);
+            closeOutput();
+            error = "无法在眼镜副屏启动 Runtime 合成器";
+        }
+    }
+
+    static XrRuntimeService outputHost() { return outputHost; }
+
+    synchronized boolean attachOutput(RuntimeOutputActivity activity, int launch) {
+        Display display = activity.getDisplay();
+        if (composited.isEmpty() || output != null || outputLaunch != launch
+                || display == null || display.getDisplayId() != outputDisplay) return false;
+        outputActivity = activity;
+        output = new RuntimeStereoOutput(activity,
+                invalidated -> handler.post(() -> invalidateOutputInputs(invalidated)));
+        activity.setContentView(output.view());
+        presentOutput();
+        startTracking();
+        Log.i(TAG, "compositor output display=" + outputDisplay + " generation=" + outputGeneration);
+        return true;
+    }
+
+    synchronized void detachOutput(RuntimeOutputActivity activity) {
+        if (outputActivity != activity) return;
+        outputActivity = null;
+        closeOutput();
+        stopTracking();
+        scheduleOutput();
+    }
+
+    private synchronized void checkOutputLaunch(int launch) {
+        if (outputLaunch != launch || outputDisplay < 0 || output != null) return;
+        closeOutput();
+        error = "等待 Runtime 合成器启动超时";
+    }
+
+    private synchronized void invalidateOutputInputs(RuntimeStereoOutput invalidated) {
+        if (output != invalidated) return;
+        ++outputGeneration;
+        presentOutput();
+    }
+
+    private RuntimeStereoOutput.Input inputFor(Lease lease, boolean stereo) {
+        RuntimeStereoOutput.Input input = stereo ? lease.stereoInput : lease.monoInput;
+        if (input == null || input.released) {
+            input = output.createInput(stereo);
+            if (stereo) lease.stereoInput = input;
+            else lease.monoInput = input;
+        }
+        return input;
+    }
+
+    private void presentOutput() {
+        if (output == null) return;
+        Lease lease = visibleComposited;
+        output.present(lease == null ? null : inputFor(lease, lease.requestedStereo));
+    }
+
+    private void closeOutput() {
+        outputDisplay = -1;
+        RuntimeStereoOutput closing = output;
+        output = null;
+        if (closing != null) {
+            ++outputGeneration;
+            closing.close();
+        }
+        RuntimeOutputActivity activity = outputActivity;
+        outputActivity = null;
+        if (activity != null) activity.finishAndRemoveTask();
     }
 
     private void scheduleXrApp(Lease lease) {
@@ -269,10 +468,7 @@ public final class XrRuntimeService extends Service {
             return;
         }
         if (originalStereo == null) originalStereo = isStereo(display);
-        if (!PhoneGyroMouse.isEmulator()) {
-            getSharedPreferences("runtime-device", MODE_PRIVATE).edit()
-                    .putInt(MODE_BEFORE_XR, originalStereo ? 1 : 0).commit();
-        }
+        rememberOriginalMode();
         stableId = -1;
         if (isStereo(display) == lease.requestedStereo || PhoneGyroMouse.isEmulator()) {
             finishSwitch(display);
@@ -299,6 +495,13 @@ public final class XrRuntimeService extends Service {
                 }
             });
         });
+    }
+
+    private void rememberOriginalMode() {
+        if (!PhoneGyroMouse.isEmulator()) {
+            getSharedPreferences("runtime-device", MODE_PRIVATE).edit()
+                    .putInt(MODE_BEFORE_XR, originalStereo ? 1 : 0).commit();
+        }
     }
 
     private boolean sendMode(boolean stereo) {
@@ -338,6 +541,11 @@ public final class XrRuntimeService extends Service {
     private void finishSwitch(Display display) {
         switching = false;
         stableId = display.getDisplayId();
+        if (!restoring && !composited.isEmpty()) {
+            if (isStereo(display) || PhoneGyroMouse.isEmulator()) openOutput(display);
+            else switchMode(true);
+            return;
+        }
         if (restoring || xrApp == null) {
             restoreMode();
             return;
@@ -346,9 +554,7 @@ public final class XrRuntimeService extends Service {
             switchMode(xrApp.requestedStereo);
             return;
         }
-        imu = new UsbImuPoseSource(this);
-        HeadPoseBridge.INSTANCE.attach(imu);
-        if (!PhoneGyroMouse.isEmulator()) imu.start();
+        startTracking();
         Log.i(TAG, "session=" + xrApp.id + " display=" + stableId + " stereo=" + isStereo(display)
                 + " requestedStereo=" + xrApp.requestedStereo);
     }
@@ -357,7 +563,9 @@ public final class XrRuntimeService extends Service {
         Log.w(TAG, reason);
         switching = false;
         stableId = -1;
-        if (!restoring && xrApp != null && xrApp.requestedStereo != attemptedStereo) {
+        if (!restoring && !composited.isEmpty()) {
+            error = reason;
+        } else if (!restoring && xrApp != null && xrApp.requestedStereo != attemptedStereo) {
             scheduleXrApp(xrApp);
         } else if (restoring) {
             restoring = false;
@@ -370,6 +578,24 @@ public final class XrRuntimeService extends Service {
     }
 
     private synchronized void release(Lease lease) {
+        if (lease != null && composited.remove(lease.token, lease)) {
+            lease.token.unlinkToDeath(lease, 0);
+            if (output != null) {
+                output.remove(lease.monoInput);
+                output.remove(lease.stereoInput);
+            }
+            if (visibleComposited == lease) {
+                visibleComposited = null;
+                presentOutput();
+            }
+            Log.i(TAG, "composited session=" + lease.id + " released");
+            if (composited.isEmpty()) {
+                closeOutput();
+                stopTracking();
+                if (!switching) restoreMode();
+            }
+            return;
+        }
         if (lease == null || (lease != desk && lease != xrApp)) return;
         lease.token.unlinkToDeath(lease, 0);
         Log.i(TAG, "session=" + lease.id + " released");
@@ -404,12 +630,21 @@ public final class XrRuntimeService extends Service {
         imu = null;
     }
 
+    private void startTracking() {
+        stopTracking();
+        imu = new UsbImuPoseSource(this);
+        HeadPoseBridge.INSTANCE.attach(imu);
+        if (!PhoneGyroMouse.isEmulator()) imu.start();
+    }
+
     @Override public synchronized void onDestroy() {
         getSystemService(DisplayManager.class).unregisterDisplayListener(displayObserver);
         stopTracking();
+        closeOutput();
         handler.removeCallbacksAndMessages(null);
         modeWorker.shutdownNow();
         if (ownership != null) {
+            if (outputHost == this) outputHost = null;
             try { ownership.close(); } catch (IOException ignored) {}
             ownership = null;
         }

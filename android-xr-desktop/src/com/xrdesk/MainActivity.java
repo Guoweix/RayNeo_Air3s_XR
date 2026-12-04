@@ -8,10 +8,11 @@ import android.content.pm.PackageManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.ColorStateList;
 import android.graphics.PointF;
+import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
@@ -26,6 +27,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.Switch;
@@ -33,6 +35,8 @@ import android.widget.SeekBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.LinearLayout;
+import android.widget.ListPopupWindow;
+import android.widget.ListView;
 import android.widget.TextView;
 import com.xrdesk.GestureBindings.Action;
 import com.xrdesk.GestureBindings.Gesture;
@@ -126,7 +130,7 @@ public class MainActivity extends Activity {
     private InputSettings pointerPreferences;
     private PhoneGyroMouse phoneGyro;
     private Button gyroResetButton;
-    private final EnumMap<Action, Button> bindingButtons = new EnumMap<>(Action.class);
+    private final EnumMap<Action, Button> gestureSelectors = new EnumMap<>(Action.class);
 
     private final Handler ui = new Handler();
     private final Runnable updateBackSwitch = new Runnable() {
@@ -365,11 +369,7 @@ public class MainActivity extends Activity {
         page.addView(profiles, new LinearLayout.LayoutParams(-1, -2));
         addSettingsDescription(page, "关闭当前工作区默认未绑定。独立任务会移出工作区，由 Android 管理。绑定单指轻点后，单次轻点会执行所选动作。");
         for (Action operation : Action.values()) {
-            Button button = action("", 0xff202c3a, 0xffedf3f9, new Runnable() {
-                @Override public void run() { chooseGesture(operation); }
-            });
-            bindingButtons.put(operation, button);
-            page.addView(button, new LinearLayout.LayoutParams(-1, dp(48)));
+            addGestureBindingRow(page, operation);
         }
         page.addView(action("恢复默认", 0xff202c3a, 0xffedf3f9, new Runnable() {
             @Override public void run() {
@@ -378,6 +378,35 @@ public class MainActivity extends Activity {
             }
         }), new LinearLayout.LayoutParams(-1, dp(48)));
         refreshGestureBindings();
+    }
+
+    private void addGestureBindingRow(LinearLayout page, Action operation) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView behavior = label(operation.label, 15, PhoneControlPanel.TEXT);
+        row.addView(behavior, new LinearLayout.LayoutParams(0, -2, 1));
+
+        Button selector = new Button(this);
+        selector.setAllCaps(false);
+        selector.setTextColor(PhoneControlPanel.TEXT);
+        selector.setTextSize(14);
+        selector.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        selector.setMinimumHeight(dp(48));
+        selector.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
+        selector.setStateListAnimator(null);
+        selector.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff),
+                PhoneControlPanel.surface(this, PhoneControlPanel.BUTTON, 12, 0xff314255), null));
+        selector.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_gesture_expand, 0);
+        selector.setCompoundDrawablePadding(dp(8));
+        selector.setOnClickListener(view -> chooseGesture(operation, selector));
+        gestureSelectors.put(operation, selector);
+
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, -2, 1.2f);
+        right.setMarginStart(dp(12));
+        row.addView(selector, right);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.bottomMargin = dp(6);
+        page.addView(row, size);
     }
 
     private RadioButton addBindingProfile(RadioGroup profiles, String title) {
@@ -441,11 +470,14 @@ public class MainActivity extends Activity {
 
     private void refreshGestureBindings() {
         for (Action operation : Action.values()) {
-            bindingButtons.get(operation).setText(operation.label + " · " + editedBindings().gestureFor(operation).label);
+            String gesture = editedBindings().gestureFor(operation).label;
+            Button selector = gestureSelectors.get(operation);
+            selector.setText(gesture);
+            selector.setContentDescription(operation.label + " · " + gesture);
         }
     }
 
-    private void chooseGesture(Action operation) {
+    private void chooseGesture(Action operation, View anchor) {
         GestureBindings bindings = editedBindings();
         ArrayList<Gesture> candidates = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
@@ -454,24 +486,30 @@ public class MainActivity extends Activity {
             candidates.add(gesture);
             labels.add(gesture.label);
         }
-        new AlertDialog.Builder(this).setTitle(operation.label)
-                .setSingleChoiceItems(labels.toArray(new String[0]),
-                        candidates.indexOf(bindings.gestureFor(operation)), new DialogInterface.OnClickListener() {
-                            @Override public void onClick(DialogInterface dialog, int index) {
-                                dialog.dismiss();
-                                Gesture gesture = candidates.get(index);
-                                Action owner = bindings.actionFor(gesture);
-                                if (owner != null && owner != operation) {
-                                    new AlertDialog.Builder(MainActivity.this).setTitle("手势已被绑定")
-                                            .setMessage(gesture.label + "已用于「" + owner.label + "」。请先为该动作改用其他手势。")
-                                            .setPositiveButton("知道了", null).show();
-                                    return;
-                                }
-                                bindings.set(operation, gesture);
-                                refreshGestureBindings();
-                            }
-                        })
-                .setNegativeButton("取消", null).show();
+        ListPopupWindow dropdown = new ListPopupWindow(this);
+        dropdown.setAnchorView(anchor);
+        dropdown.setWidth(anchor.getWidth());
+        dropdown.setModal(true);
+        dropdown.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_single_choice, labels));
+        dropdown.setOnItemClickListener((parent, view, index, id) -> {
+            dropdown.dismiss();
+            Gesture gesture = candidates.get(index);
+            Action owner = bindings.actionFor(gesture);
+            if (owner != null && owner != operation) {
+                new AlertDialog.Builder(this).setTitle("手势已被绑定")
+                        .setMessage(gesture.label + "已用于「" + owner.label + "」。请先为该动作改用其他手势。")
+                        .setPositiveButton("知道了", null).show();
+                return;
+            }
+            bindings.set(operation, gesture);
+            refreshGestureBindings();
+        });
+        dropdown.show();
+        ListView choices = dropdown.getListView();
+        if (choices != null) {
+            choices.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+            choices.setItemChecked(candidates.indexOf(bindings.gestureFor(operation)), true);
+        }
     }
 
     private void addSettingsHeading(LinearLayout page, String title) {

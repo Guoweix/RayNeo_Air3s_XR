@@ -102,6 +102,10 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+        <activity android:name=".RuntimeOutputActivity" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity="com.xrdesk.runtime.output"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|touchscreen|navigation|locale|layoutDirection|uiMode|colorMode|grammaticalGender" />
         <service android:name=".XrRuntimeService" android:exported="true"
             android:permission="com.xrdesk.permission.XR_RUNTIME">
             <intent-filter><action android:name="com.xrdesk.action.RUNTIME_HOST" /></intent-filter>

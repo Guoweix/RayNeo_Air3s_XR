@@ -1,5 +1,7 @@
 package com.xrdesk;
 
+import android.view.Surface;
+
 interface IXrRuntime {
     int version();
     boolean isHost();
@@ -12,4 +14,10 @@ interface IXrRuntime {
     Bundle syncSettings(in Bundle settings);
     boolean setStereo(IBinder token, boolean stereo);
     void simulatedPose(int operation, float yaw, float pitch, float roll);
+    boolean requestCompositedSession(IBinder token);
+    // Null until ready. Mono is 1920x1080; stereo is 3840x1080 with the left eye first.
+    // The caller owns its Surface wrapper and reacquires it when target's outputGeneration changes.
+    Surface compositorSurface(IBinder token, boolean stereo);
+    // Select a session and input layout without changing the physical display mode.
+    boolean presentCompositedSession(IBinder token, boolean stereo);
 }
