@@ -65,8 +65,8 @@ bash tests/emulator.sh
 也可以用电脑上的 ADB 启动或停止同一个助手，适用于调试：
 
 ```bash
-bash back-helper.sh -s <设备序列号>
-bash back-helper.sh --stop -s <设备序列号>
+bash apps/xr-desk/back-helper.sh -s <设备序列号>
+bash apps/xr-desk/back-helper.sh --stop -s <设备序列号>
 ```
 
 在专用模拟器验证助手与双指手势时，运行 `XRDESK_BACK_HELPER_ONLY=true bash tests/emulator.sh`。脚本还会结束并重新打开 XR Desk，验证原助手进程能自动接回。
@@ -80,15 +80,15 @@ bash back-helper.sh --stop -s <设备序列号>
 在专用模拟器上验证两个 APK 共用一个设备宿主、宿主被结束后的恢复及并发启动：
 
 ```bash
-bash android-xr-desktop/tests/runtime-emulator.sh
+bash tests/runtime-emulator.sh
 ```
 
 常规回归、视频和手机编辑框回退分别运行：
 
 ```bash
-XRDESK_BROWSER_ONLY=true bash android-xr-desktop/tests/emulator.sh
-XRDESK_BROWSER_FEATURE=video bash android-xr-desktop/tests/emulator.sh
-XRDESK_BROWSER_FEATURE=fallback bash android-xr-desktop/tests/emulator.sh
+XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
+XRDESK_BROWSER_FEATURE=video bash tests/emulator.sh
+XRDESK_BROWSER_FEATURE=fallback bash tests/emulator.sh
 ```
 
 测试日志用 `adb -s emulator-5554 logcat -s XrRuntime XRDeskWebXR` 查看。视频专项播放社区样片，需要模拟器可访问视频源。
@@ -97,12 +97,12 @@ XRDESK_BROWSER_FEATURE=fallback bash android-xr-desktop/tests/emulator.sh
 在仓库根目录设置上文的 Android SDK 和 JDK 环境变量，然后运行：
 
 ```bash
-XRDESK_BROWSER_ONLY=true bash android-xr-desktop/tests/emulator.sh
+XRDESK_BROWSER_ONLY=true bash tests/emulator.sh
 ```
 
 测试从眼镜桌面的「VR 浏览器」入口启动。手机触控板依次打开本地详情页、双指滚动、点击确认按钮、双指轻点返回，再点击页面的 Enter VR。页面会在 XR 帧回调里检查左右眼视图、同一场景的像素视差，以及没有 IMU 样本时姿态保持稳定。脚本采集副屏槽位 1 的画面，然后用双指返回结束会话并确认恢复网页。页面上的 Exit VR 也可以退出会话。
 
-输出都在 `android-xr-desktop/build/emulator-tests/`：
+输出都在 `build/emulator-tests/`：
 
 - `results.txt` 记录手机输入和会话退出的检查。
 - `webxr-page.log` 记录页面断言，其中左右眼目标中心坐标分别以各自视口为原点。
@@ -115,7 +115,7 @@ XRDESK_BROWSER_ONLY=true bash android-xr-desktop/tests/emulator.sh
 在 XR 浏览器地址栏打开 [Immersive Web 的 Stereo Video Player](https://immersive-web.github.io/webxr-samples/stereo-video.html)，勾选 **Autoplay when VR starts** 后点 **ENTER VR**。样片是《Big Buck Bunny》，在双目影院场景里播放。可通过浮层「退出 VR」回到原网页，再点 **ENTER VR**。
 
 ```bash
-XRDESK_BROWSER_FEATURE=external-video XRDESK_BROWSER_WIDTH=3840 bash android-xr-desktop/tests/emulator.sh
+XRDESK_BROWSER_FEATURE=external-video XRDESK_BROWSER_WIDTH=3840 bash tests/emulator.sh
 ```
 
 专项检查外部 HTTPS 页面发起的 WebXR 会话、VP8 解码、退出和再次进入。副屏截图中的 `external-video-playing` 和 `external-video-turned` 对应模拟头部朝向为零和转头约 30° 的画面。

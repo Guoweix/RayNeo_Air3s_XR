@@ -65,9 +65,22 @@
 export JAVA_HOME="$HOME/Android/jdk21"
 export ANDROID_HOME="$HOME/Android/sdk"
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
-bash android-xr-desktop/build.sh
+bash build.sh
 ```
 
-生成 `android-xr-desktop/build/app-signed.apk` 和 `android-xr-desktop/build/browser-signed.apk`。发布包使用开发签名，覆盖已有安装时 Android 要求签名一致。
+生成 `build/app-signed.apk` 和 `build/browser-signed.apk`。发布包使用开发签名，覆盖已有安装时 Android 要求签名一致。
 
-[XR Desk](android-xr-desktop/) · [VR 浏览器](android-xr-desktop/browser/) · [共享 Runtime](shared/runtime/) · [模拟器测试](android-xr-desktop/EMULATOR.md)
+XR Ctrl 调试工具可以单独构建。运行 `bash apps/xr-ctrl/build.sh`，APK 生成在 `apps/xr-ctrl/build/app-signed.apk`。
+
+## 源码结构
+
+| 目录 | 内容 |
+| --- | --- |
+| [apps/xr-desk](apps/xr-desk/) | 眼镜桌面、工作区、副屏输入和截屏 |
+| [apps/vr-browser](apps/vr-browser/) | 独立 VR 浏览器、WebXR 适配和内置网页 |
+| [apps/xr-ctrl](apps/xr-ctrl/) | 雷鸟眼镜的 USB、IMU 与显示模式调试工具 |
+| [runtime](runtime/) | Desk 和浏览器共用的服务、AIDL、显示会话、姿态和手机控制面板 |
+| [drivers/rayneo](drivers/rayneo/) | 雷鸟 USB HID 收发、指令及传感器数据包解析 |
+| [tests](tests/) | 工作区、Runtime 和浏览器的模拟器回归 |
+
+Desk 和浏览器在构建时各自编入 Runtime 和雷鸟驱动。XR Ctrl 直接调用驱动层。模拟器配置与测试命令见 [开发与测试说明](docs/EMULATOR.md)。

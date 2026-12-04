@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Build the XR Desk APK without Gradle, using Android SDK command-line tools.
+# Build the XR Desk and VR Browser APKs with the Android SDK command-line tools.
 set -euo pipefail
 
 SDK="${ANDROID_HOME:-$HOME/Android/sdk}"
 BT="$SDK/build-tools/35.0.0"
 AJAR="$SDK/platforms/android-35/android.jar"
-PROJ="$(cd "$(dirname "$0")" && pwd)"
-OUT="$PROJ/build"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+DESK="$ROOT/apps/xr-desk"
+BROWSER_APP="$ROOT/apps/vr-browser"
+RUNTIME="$ROOT/runtime"
+DRIVER="$ROOT/drivers/rayneo/src"
+OUT="$ROOT/build"
 
 if [[ -n "${JAVA_HOME:-}" ]]; then
     export PATH="$JAVA_HOME/bin:$PATH"
@@ -16,8 +20,8 @@ rm -rf "$OUT/classes" "$OUT/dex" "$OUT/gen" "$OUT/deps" "$OUT/native" "$OUT/brow
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/gen" "$OUT/deps" "$OUT/native/lib"
 
 fetch_dependency() {
-    local name="$1" url="$2" hash="$3" file="$PROJ/.deps/$1"
-    mkdir -p "$PROJ/.deps"
+    local name="$1" url="$2" hash="$3" file="$ROOT/.deps/$1"
+    mkdir -p "$ROOT/.deps"
     if [[ ! -f "$file" ]] || ! printf '%s  %s\n' "$hash" "$file" | sha256sum -c --status; then
         curl --fail --silent --show-error --location --connect-timeout 10 --max-time 120 \
             "$url" --output "$file.tmp"
@@ -43,33 +47,33 @@ fetch_dependency webkit.aar \
     18a0a51ad129e0c8563f031d46c8a7e61169f56ae84e562a0d75686941262111
 
 for dependency in libadb spake conscrypt webkit; do
-    unzip -p "$PROJ/.deps/$dependency.aar" classes.jar > "$OUT/deps/$dependency.jar"
+    unzip -p "$ROOT/.deps/$dependency.aar" classes.jar > "$OUT/deps/$dependency.jar"
 done
 for dependency in spake conscrypt; do
-    unzip -oq "$PROJ/.deps/$dependency.aar" 'jni/*/*.so' -d "$OUT/native"
+    unzip -oq "$ROOT/.deps/$dependency.aar" 'jni/*/*.so' -d "$OUT/native"
 done
 mv "$OUT/native/jni/"* "$OUT/native/lib/"
-deps=("$OUT/deps/libadb.jar" "$OUT/deps/spake.jar" "$OUT/deps/conscrypt.jar" "$PROJ/.deps/bcprov.jar")
+deps=("$OUT/deps/libadb.jar" "$OUT/deps/spake.jar" "$OUT/deps/conscrypt.jar" "$ROOT/.deps/bcprov.jar")
 compile_classpath="$AJAR"
 for dependency in "${deps[@]}"; do compile_classpath="$compile_classpath:$dependency"; done
 
 echo "[1/7] aapt2 compile resources"
-"$BT/aapt2" compile --dir "$PROJ/res" -o "$OUT/res.zip"
+"$BT/aapt2" compile --dir "$DESK/res" -o "$OUT/res.zip"
 
 echo "[2/7] aapt2 link (manifest + res -> base.apk, R.java)"
 "$BT/aapt2" link \
     -o "$OUT/base.apk" \
     -I "$AJAR" \
-    --manifest "$PROJ/AndroidManifest.xml" \
+    --manifest "$DESK/AndroidManifest.xml" \
     --java "$OUT/gen" \
     "$OUT/res.zip"
 
 "$BT/aidl" -p"$SDK/platforms/android-35/framework.aidl" \
-    -I"$PROJ/../shared/aidl" "$PROJ/../shared/aidl/com/xrdesk/IXrRuntime.aidl" \
+    -I"$RUNTIME/aidl" "$RUNTIME/aidl/com/xrdesk/IXrRuntime.aidl" \
     "$OUT/gen/com/xrdesk/IXrRuntime.java"
 
 echo "[3/7] javac"
-find "$PROJ/src" "$PROJ/../shared/src" "$PROJ/../shared/runtime" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
+find "$DESK/src" "$DRIVER" "$RUNTIME/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac \
     -source 1.8 -target 1.8 \
     -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \
@@ -91,7 +95,7 @@ echo "[6/7] zipalign"
 "$BT/zipalign" -f 4 "$OUT/app.apk" "$OUT/app-aligned.apk"
 
 echo "[7/7] sign"
-KS="$PROJ/debug.keystore"
+KS="$ROOT/debug.keystore"
 if [ ! -f "$KS" ]; then
     keytool -genkeypair -keystore "$KS" -alias androiddebugkey \
         -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
@@ -108,10 +112,10 @@ echo "APK: $OUT/app-signed.apk"
 
 BROWSER="$OUT/browser"
 mkdir -p "$BROWSER/gen" "$BROWSER/classes" "$BROWSER/dex"
-"$BT/aapt2" compile --dir "$PROJ/browser/res" -o "$BROWSER/res.zip"
-"$BT/aapt2" link -I "$AJAR" --manifest "$PROJ/browser/AndroidManifest.xml" \
-    -A "$PROJ/assets" -o "$BROWSER/base.apk" "$BROWSER/res.zip"
-find "$PROJ/browser/src" "$PROJ/../shared/src" "$PROJ/../shared/runtime" -name '*.java' \
+"$BT/aapt2" compile --dir "$BROWSER_APP/res" -o "$BROWSER/res.zip"
+"$BT/aapt2" link -I "$AJAR" --manifest "$BROWSER_APP/AndroidManifest.xml" \
+    -A "$BROWSER_APP/assets" -o "$BROWSER/base.apk" "$BROWSER/res.zip"
+find "$BROWSER_APP/src" "$DRIVER" "$RUNTIME/src" -name '*.java' \
     > "$BROWSER/sources.txt"
 printf '%s\n' "$OUT/gen/com/xrdesk/IXrRuntime.java" >> "$BROWSER/sources.txt"
 javac -source 1.8 -target 1.8 -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \

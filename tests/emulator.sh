@@ -191,7 +191,7 @@ run_checks() {
         printf '%s\n' "$line"
         case "$line" in
             XRDESK_BACK_HELPER_START)
-                bash "$PROJECT/back-helper.sh" -s "$SERIAL"
+                bash "$PROJECT/apps/xr-desk/back-helper.sh" -s "$SERIAL"
                 ;;
             XRDESK_SETTINGS_CAPTURE|XRDESK_BINDINGS_CAPTURE|XRDESK_GYRO_CAPTURE)
                 capture="$OUT/settings-screen.png"

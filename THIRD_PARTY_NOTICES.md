@@ -2,11 +2,11 @@
 
 仓库根目录的 [MIT 许可证](LICENSE) 适用于 Guoweix 有权授权的项目原创代码和文档。各第三方组件、素材及其既有声明仍按相应上游条款处理。
 
-`shared/src/com/rayneo/imu/` 中，目前明确列入 MIT 授权范围的是 Android USB HID 收发实现 `XrHidReports.java`。该目录中的其他文件先保留现有来源状态。`XrProtocol.java` 使用的雷鸟 USB 命令编号和数据包布局可追溯至 XRLinuxDriver 收录的 SDK 头文件。 [XRPacket.h](https://github.com/wheaney/XRLinuxDriver/blob/de999a3/modules/rayneoSDKHeaders/device/usb/XRPacket.h) · [XRDeviceState.h](https://github.com/wheaney/XRLinuxDriver/blob/de999a3/modules/rayneoSDKHeaders/device/usb/XRDeviceState.h)
+`drivers/rayneo/src/com/rayneo/imu/` 中，目前明确列入 MIT 授权范围的是 Android USB HID 收发实现 `XrHidReports.java`。该目录中的其他文件先保留现有来源状态。`XrProtocol.java` 使用的雷鸟 USB 命令编号和数据包布局可追溯至 XRLinuxDriver 收录的 SDK 头文件。 [XRPacket.h](https://github.com/wheaney/XRLinuxDriver/blob/de999a3/modules/rayneoSDKHeaders/device/usb/XRPacket.h) · [XRDeviceState.h](https://github.com/wheaney/XRLinuxDriver/blob/de999a3/modules/rayneoSDKHeaders/device/usb/XRDeviceState.h)
 
 ## 构建依赖
 
-以下版本由 [构建脚本](android-xr-desktop/build.sh) 固定。表中的许可链接指向上游，便于核对组件的版权声明和分发条款。
+以下版本由 [构建脚本](build.sh) 固定。表中的许可链接指向上游，便于核对组件的版权声明和分发条款。
 
 | 组件 | APK | 上游许可与声明 |
 | --- | --- | --- |

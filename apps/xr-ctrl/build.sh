@@ -2,15 +2,15 @@
 # Build the XR Ctrl APK without Gradle, using Android SDK command-line tools.
 set -euo pipefail
 
-SDK=/home/gwx/Android/sdk
+SDK="${ANDROID_HOME:-$HOME/Android/sdk}"
 BT="$SDK/build-tools/35.0.0"
 AJAR="$SDK/platforms/android-35/android.jar"
-JDK8="${JAVA_HOME:-/usr/lib/jvm/java-8-openjdk}"
-JDK17="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk}"
+if [[ -n "${JAVA_HOME:-}" ]]; then
+    export PATH="$JAVA_HOME/bin:$PATH"
+fi
 PROJ="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$PROJ/../.." && pwd)"
 OUT="$PROJ/build"
-
-export PATH="$JDK17/bin:$PATH"   # apksigner / d8 need a modern JDK
 
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/gen"
@@ -23,17 +23,17 @@ echo "[1/6] aapt2 link (manifest -> binary + R.java)"
     --java "$OUT/gen"
 
 echo "[2/6] javac (Java 8 target, against android.jar)"
-find "$PROJ/src" "$PROJ/../shared/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
-"$JDK8/bin/javac" \
+find "$PROJ/src" "$ROOT/drivers/rayneo/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
+javac \
     -source 1.8 -target 1.8 \
-    -bootclasspath "$AJAR" \
+    -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \
     -classpath "$AJAR" \
     -d "$OUT/classes" \
     @"$OUT/sources.txt"
 
 echo "[3/6] d8 (classes -> classes.dex)"
 CLASSES=$(find "$OUT/classes" -name '*.class')
-"$JDK17/bin/java" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \
+java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \
     --lib "$AJAR" --min-api 24 --output "$OUT/dex" $CLASSES
 
 echo "[4/6] package classes.dex into APK"
@@ -46,7 +46,7 @@ echo "[5/6] zipalign"
 echo "[6/6] sign (debug keystore)"
 KS="$PROJ/debug.keystore"
 if [ ! -f "$KS" ]; then
-    "$JDK17/bin/keytool" -genkeypair -keystore "$KS" -alias androiddebugkey \
+    keytool -genkeypair -keystore "$KS" -alias androiddebugkey \
         -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
         -dname "CN=Android Debug,O=Android,C=US"
 fi
