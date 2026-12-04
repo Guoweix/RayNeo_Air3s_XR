@@ -53,6 +53,10 @@
 
 试用后欢迎提交 [GitHub Issue](https://github.com/Guoweix/RayNeo_Air3s_XR/issues/new)。写上眼镜型号、手机型号、Android 版本、用的是哪个 APK、你原本想做什么，以及卡在哪一步。能附上复现步骤或截图更好。
 
+## 开源许可证
+
+项目原创代码和文档采用 [MIT 许可证](LICENSE)。适用范围、第三方库和素材的上游条款见 [第三方许可说明](THIRD_PARTY_NOTICES.md)。
+
 ## 从源码构建
 
 需要 JDK 21、Android SDK Platform 35 和 Build Tools 35.0.0。构建脚本会下载并校验依赖。以下以 SDK 安装在 `$HOME/Android` 为例。
