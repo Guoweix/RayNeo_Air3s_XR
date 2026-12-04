@@ -1,30 +1,61 @@
 # RayNeo Air3s XR
 
-面向雷鸟 Air 3s / Air 3s Pro 的 Android XR 工作区和浏览器。眼镜作为独立副屏显示桌面或网页，手机作为触控板、键盘入口和控制面板。两个应用可以单独安装，安装在同一台手机上可使用共用的 XR Runtime 切换任务和显示模式。
+把雷鸟 Air 3s / Air 3s Pro 接到 Android 手机上，在眼镜里打开一个可操作的桌面，或者用独立浏览器看网页和 VR 视频。手机负责触控板、系统键盘和播放控制。
 
-## 下载与启动
+## 你可以用它做什么
 
-在 [GitHub Releases](https://github.com/Guoweix/RayNeo_Air3s_XR/releases) 下载所需 APK。两个安装包都要求 Android 11 或更新版本，手机需要支持通过 USB-C 向眼镜输出画面。
+- **在眼镜里用 Android 应用。** 用 XR Desk 打开兼容的应用，在工作区之间切换。手机屏幕留给触控板，点「输入」可以用手机的系统键盘。
+- **在眼镜里浏览网页和看视频。** VR 浏览器可以直接从手机启动，也可以从 Desk 打开。普通网页按平面显示，支持的 WebXR 页面和立体视频可以进入双目模式。
+- **保存眼镜里的画面。** 在 XR Desk 手机面板点「截屏」，PNG 会保存到手机相册的「XR Desk」相册。
 
-| APK | 用途 |
+## 下载 0.1.0
+
+需要一副 **雷鸟 Air 3s 或 Air 3s Pro**，以及一台运行 **Android 11 或以上**且支持 **USB-C 视频输出**的手机。能通过 USB-C 充电的接口也可能缺少视频输出能力。
+
+| 下载 | 适合 |
 | --- | --- |
-| `XRDesk.apk` | 眼镜桌面、应用启动与工作区切换、手机触控板和副屏截屏 |
-| `VRBrowser.apk` | 独立 XR 浏览器，可从手机启动，也可从 Desk 的应用列表启动 |
+| [XR Desk · XRDesk.apk](https://github.com/Guoweix/RayNeo_Air3s_XR/releases/download/0.1.0/XRDesk.apk) | 在眼镜里打开 Android 应用、管理工作区和截屏 |
+| [VR 浏览器 · VRBrowser.apk](https://github.com/Guoweix/RayNeo_Air3s_XR/releases/download/0.1.0/VRBrowser.apk) | 直接上网，体验兼容的 WebXR 页面和立体视频 |
 
-1. 连接眼镜并打开 **XR Desk**。在 Desk 的「设置 → 无障碍 → 打开无障碍设置」启用 **XR Desk Input**，再回到控制面板，点「连接眼镜」。
-2. 在手机触控板上移动光标，双指滚动，或用「输入」调用手机系统键盘。在浏览器中三指上划可回到 Desk，再打开浏览器可继续原来的页面。
-3. 点 Desk 控制面板的「截屏」，眼镜副屏的 PNG 会保存到手机相册的 **XR Desk** 相册（`Pictures/XR Desk`）。
-4. 在支持的网页上进入 WebXR 或立体视频模式时，浏览器向 Runtime 申请双目输出，退出后恢复普通网页的单目输出。需要测试时，可打开浏览器内置的 `https://xrdesk.local/` 页面。
+两个 APK 可以单独安装。想从 Desk 打开 VR 浏览器时，请把两个应用装在同一台手机上。版本说明和校验文件见 [0.1.0 Release](https://github.com/Guoweix/RayNeo_Air3s_XR/releases/tag/0.1.0)。
 
-## 当前能力
+## 第一次使用
 
-- **工作区与应用分类**：Desk 根据安装包的启动入口区分普通 Android 应用、项目自己的 XR 应用和第三方 VR 应用。第三方 VR 应用的 Runtime 适配仍在开发。
-- **共享 Runtime**：负责眼镜副屏、单目与双目模式、头部姿态和基础输入设置。Desk 与浏览器使用同一套手机控制面板。浏览器在可控制视频时插入播放控件和专属设置。
-- **WebXR**：提供部分 WebXR API，网页的兼容性取决于它使用的功能和播放器。Air 3s Pro 的每眼视场使用估算参数，尚待光学实测校准。
+### XR Desk
+
+1. 用 USB-C 连接眼镜，从手机上打开 **XR Desk**。
+2. 点「设置 → 无障碍 → 打开无障碍设置」，启用 **XR Desk Input**。这项服务负责把手机操作发到眼镜副屏，并提供副屏截屏。
+3. 回到手机控制面板，点「连接眼镜」。在眼镜里打开应用后，可以在手机触控板上移动光标和点按。默认双指上下滑动可滚动，三指上划可打开工作区。
+4. 需要打字时点手机上的「输入」，需要保存画面时点「截屏」。
+
+### VR 浏览器
+
+1. 连接眼镜，从手机桌面打开 **VR 浏览器**，或从 Desk 的应用列表启动。
+2. 用手机触控板操作眼镜里的网页。点手机上的「输入」可输入网址或文字。想快速试用，可以在浏览器里打开内置页面 `https://xrdesk.local/`。
+3. 在兼容的页面上点网页自己的 VR 入口，或使用浏览器提供的立体视频模式。系统询问是否允许访问 USB 眼镜时，点「允许」。
+4. 如果手机上也装有 Desk，浏览器里三指上划可回到 Desk。再从 Desk 打开浏览器，可以回到原来的页面。
+
+## 权限与常见问题
+
+| 系统提示或设置 | 何时需要 |
+| --- | --- |
+| **允许安装未知应用** | 从 GitHub 下载 APK 后，如果系统要求授权，只需允许用于打开 APK 的浏览器或文件管理器安装。 |
+| **无障碍 · XR Desk Input** | Desk 用它定位当前窗口和输入框、发送手势并截取副屏。单独使用 VR 浏览器时无需开启。 |
+| **允许受限设置** | 如果 Android 13 或以上系统阻止开启 Desk 的无障碍服务，在「系统设置 → 应用 → XR Desk → 更多」里选择「允许受限设置」，然后再开启无障碍。菜单名称可能因手机而异。 [Android 官方说明](https://support.google.com/android/answer/12623953?hl=zh-Hans) |
+| **访问 USB 设备** | 当应用需要切换眼镜显示模式或读取头部姿态时，Android 可能会弹出这项授权。 |
+| **无线调试与配对通知** | 仅在 Android 12 或以上使用 Desk 的「副屏返回助手」时设置。Android 13 或以上的配对通知需要通知权限。日常连接和触控不需要启用无线调试。 |
+
+- **眼镜没有出画面**。先确认同一台手机和线材能让眼镜显示手机画面，再重连并打开应用。
+- **三指手势没反应**。检查系统是否抢占了手势。小米手机可在「系统设置 → 更多设置 → 快捷手势」检查三指下滑截屏和三指长按区域截屏。
+- **网页进不了 VR**。此版本支持部分 WebXR API 和立体视频，效果取决于网站和播放器。第三方原生 VR APK 暂不支持直接运行。
+
+## 反馈
+
+试用后欢迎提交 [GitHub Issue](https://github.com/Guoweix/RayNeo_Air3s_XR/issues/new)。写上眼镜型号、手机型号、Android 版本、用的是哪个 APK、你原本想做什么，以及卡在哪一步。能附上复现步骤或截图更好。
 
 ## 从源码构建
 
-需要 JDK 21、Android SDK Platform 35 和 Build Tools 35.0.0。构建脚本会下载并校验依赖。设置环境变量后，在仓库根目录运行：
+需要 JDK 21、Android SDK Platform 35 和 Build Tools 35.0.0。构建脚本会下载并校验依赖。以下以 SDK 安装在 `$HOME/Android` 为例。
 
 ```bash
 export JAVA_HOME="$HOME/Android/jdk21"
@@ -33,13 +64,6 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 bash android-xr-desktop/build.sh
 ```
 
-生成 `android-xr-desktop/build/app-signed.apk` 和 `android-xr-desktop/build/browser-signed.apk`。发布包使用开发签名；其他签名构建的同包名应用无法直接覆盖安装。
+生成 `android-xr-desktop/build/app-signed.apk` 和 `android-xr-desktop/build/browser-signed.apk`。发布包使用开发签名，覆盖已有安装时 Android 要求签名一致。
 
-| 路径 | 内容 |
-| --- | --- |
-| [android-xr-desktop](android-xr-desktop/) | XR Desk、打包脚本和模拟器测试 |
-| [android-xr-desktop/browser](android-xr-desktop/browser/) | 独立 VR 浏览器 |
-| [shared/runtime](shared/runtime/) | 设备、显示、姿态与手机面板共用实现 |
-| [android-xr-ctrl](android-xr-ctrl/) | 眼镜控制调试工具 |
-
-模拟器配置、双屏部署与回归命令见 [开发与测试说明](android-xr-desktop/EMULATOR.md)。
+[XR Desk](android-xr-desktop/) · [VR 浏览器](android-xr-desktop/browser/) · [共享 Runtime](shared/runtime/) · [模拟器测试](android-xr-desktop/EMULATOR.md)
