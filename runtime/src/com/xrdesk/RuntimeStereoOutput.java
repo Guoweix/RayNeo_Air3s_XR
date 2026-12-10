@@ -43,6 +43,7 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
     private final Consumer<RuntimeStereoOutput> inputsInvalidated;
     private volatile Input requested;
     private Input displayed;
+    private Input heldFrame;
     private int program;
     private int position;
     private int uv;
@@ -61,6 +62,7 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
         Surface producer;
         int name;
         boolean hasFrame;
+        volatile boolean frozen;
         volatile boolean released;
 
         Input(boolean stereo) { this.stereo = stereo; }
@@ -87,7 +89,13 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
 
     RuntimeStereoOutput(Context context, Consumer<RuntimeStereoOutput> inputsInvalidated) {
         this.inputsInvalidated = inputsInvalidated;
-        quad.put(new float[]{-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1}).rewind();
+        quad.put(new float[]{
+                // Position (x, y), texture coordinates (u, v).
+                -1, -1, 0, 0,
+                 1, -1, 1, 0,
+                -1,  1, 0, 1,
+                 1,  1, 1, 1,
+        }).rewind();
         view = new GLSurfaceView(context);
         view.setEGLContextClientVersion(2);
         view.setPreserveEGLContextOnPause(true);
@@ -108,9 +116,14 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
     synchronized void remove(Input input) {
         if (input == null || !inputs.remove(input)) return;
         if (requested == input) requested = null;
+        if (displayed == input && input.hasFrame) heldFrame = input;
+        else retire(input);
+        view.requestRender();
+    }
+
+    private void retire(Input input) {
         input.destroy();
         if (input.name != 0) retiredTextures.add(input.name);
-        view.requestRender();
     }
 
     void present(Input input) {
@@ -118,11 +131,18 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
         view.requestRender();
     }
 
+    synchronized void freeze(Input input, boolean frozen) {
+        input.frozen = frozen;
+        if (!frozen) view.requestRender();
+    }
+
     synchronized void close() {
         if (closed) return;
         closed = true;
         for (Input input : inputs) input.destroy();
         inputs.clear();
+        if (heldFrame != null) heldFrame.destroy();
+        heldFrame = null;
         requested = null;
     }
 
@@ -130,6 +150,8 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
         if (contextCreated) {
             for (Input input : inputs) input.destroy();
             inputs.clear();
+            if (heldFrame != null) heldFrame.destroy();
+            heldFrame = null;
             retiredTextures.clear();
             requested = null;
             displayed = null;
@@ -169,7 +191,7 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
         for (Input input : inputs) {
             synchronized (input) {
                 if (input.texture == null) init(input);
-                if (input.pending.getAndSet(false)) {
+                if (!input.frozen && input.pending.getAndSet(false)) {
                     input.texture.updateTexImage();
                     input.texture.getTransformMatrix(input.matrix);
                     input.hasFrame = true;
@@ -178,9 +200,22 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
         }
         Input next = requested;
         // Keep the last complete frame until the newly selected producer has supplied a frame.
-        if (next == null || next.hasFrame) displayed = next;
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        if (displayed == null || displayed.released) return;
+        if (next != null && next.hasFrame && displayed != next) {
+            displayed = next;
+            if (heldFrame != null) {
+                retire(heldFrame);
+                heldFrame = null;
+            }
+            android.util.Log.i(XrRuntimeService.TAG, "compositor frame selected stereo=" + next.stereo);
+        }
+        if (displayed == null || displayed.released) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            return;
+        }
+        // A full SBS frame covers every pixel. Clear only when aspect fitting leaves margins.
+        if ((long) width * EYE_HEIGHT != 2L * height * EYE_WIDTH) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        }
         GLES20.glUseProgram(program);
         GLES20.glBindTexture(EXTERNAL, displayed.name);
         GLES20.glUniformMatrix4fv(transform, 1, false, displayed.matrix, 0);
@@ -216,7 +251,7 @@ final class RuntimeStereoOutput implements GLSurfaceView.Renderer {
         input.texture.setDefaultBufferSize(EYE_WIDTH * (input.stereo ? 2 : 1), EYE_HEIGHT);
         input.texture.setOnFrameAvailableListener(texture -> {
             input.pending.set(true);
-            view.requestRender();
+            if (!input.frozen) view.requestRender();
         }, new android.os.Handler(android.os.Looper.getMainLooper()));
         input.producer = new Surface(input.texture);
     }

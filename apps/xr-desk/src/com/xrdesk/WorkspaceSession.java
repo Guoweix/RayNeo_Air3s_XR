@@ -203,6 +203,7 @@ final class WorkspaceSession {
         drawer = activity;
         reconcile();
         redraw();
+        if (controls != null) controls.showCompositedDesk(activity);
         WorkspaceMotion overlay = motion;
         Workspace workspace = current;
         if (overlay == null || overlay.mode != WorkspaceMotion.Mode.SHRINK) return false;
@@ -236,9 +237,15 @@ final class WorkspaceSession {
         reconcile();
         if (drawer != null) {
             redraw();
+            if (controls != null) controls.showCompositedDesk(drawer);
             return;
         }
         if (current == null) {
+            showDrawer();
+            return;
+        }
+        if (controls != null && controls.usesFixedSbs()) {
+            controls.freezeCompositedDesk(true);
             showDrawer();
             return;
         }
@@ -349,6 +356,7 @@ final class WorkspaceSession {
         launchInProgress = true;
         pendingEntry = entry.setFlags(0);
         note = "";
+        if (controls != null) controls.freezeCompositedDesk(true);
         try {
             context.startActivity(host, launchOptions());
             awaitForeground(workspace, SystemClock.uptimeMillis() + TRANSITION_TIMEOUT);
@@ -384,6 +392,7 @@ final class WorkspaceSession {
         launchInProgress = opening;
         note = "";
         taskRaisedAt = SystemClock.uptimeMillis();
+        if (controls != null) controls.freezeCompositedDesk(true);
         try {
             if (entry == null) {
                 launchFailed(workspace);
@@ -451,7 +460,7 @@ final class WorkspaceSession {
         }
         Rect card = drawer == null ? null : drawer.thumbnailBounds(workspace);
         if (card != null) workspace.cardBounds = card;
-        if (direction == 0 && card == null) {
+        if ((controls != null && controls.usesFixedSbs()) || (direction == 0 && card == null)) {
             raiseTask(workspace);
             return;
         }
@@ -470,6 +479,7 @@ final class WorkspaceSession {
     }
 
     boolean dragWorkspace(boolean horizontal, float signedProgress) {
+        if (controls != null && controls.usesFixedSbs()) return false;
         WorkspaceDrag active = drag;
         if (active == null) {
             if (isTransitioning() || !hasDisplay(displayId) || current == null || signedProgress == 0f) {
@@ -670,6 +680,7 @@ final class WorkspaceSession {
         launchInProgress = false;
         note = "";
         taskRaisedAt = SystemClock.uptimeMillis();
+        if (controls != null) controls.freezeCompositedDesk(true);
         try {
             tasks.moveTaskToFront(workspace.taskId, ActivityManager.MOVE_TASK_NO_USER_ACTION);
             awaitForeground(workspace, SystemClock.uptimeMillis() + TRANSITION_TIMEOUT);
@@ -821,6 +832,7 @@ final class WorkspaceSession {
                 current = workspace;
                 transition = null;
                 pendingEntry = null;
+                if (controls != null) controls.resumeCompositedDeskAfterLaunch();
                 revealWorkspace(service, expected);
                 Log.i(XrInputService.TAG, "workspace active " + workspace.pkg
                         + " task=" + workspace.taskId + " display=" + displayId);
@@ -844,6 +856,7 @@ final class WorkspaceSession {
 
     private void launchFailed(Workspace workspace) {
         if (transition != workspace) return;
+        if (controls != null) controls.freezeCompositedDesk(false);
         boolean opening = launchInProgress;
         finishMotion(motion);
         transition = null;

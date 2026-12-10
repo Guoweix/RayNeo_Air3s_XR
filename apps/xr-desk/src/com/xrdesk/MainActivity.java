@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.ColorStateList;
+import android.database.ContentObserver;
 import android.graphics.PointF;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
@@ -30,6 +31,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.Switch;
 import android.widget.SeekBar;
 import android.widget.RadioButton;
@@ -62,6 +64,7 @@ public class MainActivity extends Activity {
     private static final float SENSITIVITY = 1.8f;
     private static final long THIRD_FINGER_GRACE_MS = 140;
     private static final int WIRELESS_NOTIFICATION_PERMISSION = 32;
+    private static final String PREFER_FIXED_SBS = "fixed_sbs";
 
     private final PadTrace padTrace = new PadTrace();
     private WorkspaceSession session;
@@ -119,9 +122,14 @@ public class MainActivity extends Activity {
     private PhoneControlPanel panel;
     private Button settingsButton;
     private TextView accessibilityStatus;
+    private TextView accessibilityRecoveryStatus;
     private boolean settingsOpen;
     private Switch wirelessBackSwitch;
+    private Switch fixedSbsSwitch;
+    private TextView wirelessStatus;
+    private Button wirelessConnect;
     private boolean wirelessBackStarting;
+    private boolean wirelessBackFailed;
     private View touchpad;
     private GestureBindings touchpadBindings;
     private GestureBindings gyroBindings;
@@ -133,6 +141,12 @@ public class MainActivity extends Activity {
     private final EnumMap<Action, Button> gestureSelectors = new EnumMap<>(Action.class);
 
     private final Handler ui = new Handler();
+    private final Runnable thawCompositedDesk = () -> freezeCompositedDesk(false);
+    private final ContentObserver accessibilityObserver = new ContentObserver(ui) {
+        @Override public void onChange(boolean selfChange) {
+            refreshControls();
+        }
+    };
     private final Runnable updateBackSwitch = new Runnable() {
         @Override
         public void run() {
@@ -171,6 +185,9 @@ public class MainActivity extends Activity {
     };
 
     private RuntimeClient runtime;
+    private boolean preferFixedSbs;
+    private boolean fixedSbs;
+    private boolean waitingForDisplayAssistant;
     private boolean displayGranted;
 
     private final BroadcastReceiver cmdReceiver = new BroadcastReceiver() {
@@ -214,6 +231,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        preferFixedSbs = getIntent().getBooleanExtra(CompositedDisplay.EXTRA_FIXED_SBS,
+                getPreferences(MODE_PRIVATE).getBoolean(PREFER_FIXED_SBS, false));
         ViewConfiguration config = ViewConfiguration.get(this);
         touchSlop = config.getScaledTouchSlop();
         doubleTapSlop = config.getScaledDoubleTapSlop();
@@ -221,6 +240,7 @@ public class MainActivity extends Activity {
         session.controls = this;
         displays = getSystemService(DisplayManager.class);
         displays.registerDisplayListener(displayListener, ui);
+        BackInputBridge.openSession();
         BackInputBridge.setEnabled(true);
         touchpadBindings = new GestureBindings(getSharedPreferences("touchpad-gestures", MODE_PRIVATE));
         gyroBindings = new GestureBindings(getSharedPreferences("gyro-gestures", MODE_PRIVATE));
@@ -241,16 +261,30 @@ public class MainActivity extends Activity {
         } else {
             registerReceiver(cmdReceiver, f, android.Manifest.permission.DUMP, null);
         }
+        recoverAccessibilityOnLauncherStart(getIntent());
         handleWorkspaceReturn(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent.hasExtra(CompositedDisplay.EXTRA_FIXED_SBS)) {
+            boolean requested = intent.getBooleanExtra(CompositedDisplay.EXTRA_FIXED_SBS, false);
+            if (requested != preferFixedSbs && deskRequested) stopDesk();
+            preferFixedSbs = requested;
+            if (fixedSbsSwitch != null) fixedSbsSwitch.setChecked(requested);
+        }
         if (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
             BackInputBridge.setEnabled(true);
         }
+        recoverAccessibilityOnLauncherStart(intent);
         handleWorkspaceReturn(intent);
+    }
+
+    private void recoverAccessibilityOnLauncherStart(Intent intent) {
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            AccessibilityRecovery.onLauncherStart(this);
+        }
     }
 
     private void handleWorkspaceReturn(Intent intent) {
@@ -265,16 +299,24 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         phoneResumed = true;
+        if (fixedSbs && runtime != null && displayGranted && session.isDrawerVisible()) {
+            // The drawer can stay visible on its logical display while Browser owns the output.
+            runtime.presentCompositedSession(false);
+        }
+        getContentResolver().registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                false, accessibilityObserver);
         refreshControls();
         ui.removeCallbacks(updateBackSwitch);
         ui.post(updateBackSwitch);
-        if (BackInputBridge.isEnabled() && WirelessBackAccess.isPaired(this)) {
+        if ((BackInputBridge.isEnabled() || preferFixedSbs) && WirelessBackAccess.isPaired(this)) {
             startWirelessBack(false, 0);
         }
     }
 
     @Override
     protected void onPause() {
+        getContentResolver().unregisterContentObserver(accessibilityObserver);
         phoneResumed = false;
         updateGyroListening();
         clearInputSelection();
@@ -285,6 +327,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (session.controls == this) BackInputBridge.closeSession();
         super.onDestroy();
         try {
             unregisterReceiver(cmdReceiver);
@@ -323,38 +366,64 @@ public class MainActivity extends Activity {
     }
 
     private void populateSettings(LinearLayout page) {
-        addSettingsHeading(page, "无障碍");
-        accessibilityStatus = addSettingsDescription(page, "");
-        page.addView(action("打开无障碍设置", 0xff202c3a, 0xffedf3f9, new Runnable() {
-            @Override public void run() { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
-        }), new LinearLayout.LayoutParams(-1, dp(48)));
-
-        addSettingsHeading(page, "三指手势");
-        addSettingsDescription(page, "默认上滑打开桌面。抽屉打开时，下滑收起抽屉并回到应用。");
-        addSettingsDescription(page, "默认右滑切到左邻工作区，左滑切到右邻工作区，顺序以抽屉卡片为准。");
-        addSettingsDescription(page, "小米手机如果系统抢走三指手势，请到系统设置 → 更多设置 → 快捷手势，关闭三指下滑截屏和三指长按区域截屏。");
-        page.addView(action("打开系统设置", 0xff202c3a, 0xffedf3f9, new Runnable() {
-            @Override public void run() { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
-        }), new LinearLayout.LayoutParams(-1, dp(48)));
-
-        addSettingsHeading(page, "副屏返回");
-        addSettingsDescription(page, "启用助手可以把返回操作发送到眼镜副屏。默认手势为双指轻点。");
+        addSettingsHeading(page, "系统设置授权");
+        LinearLayout system = settingsCard(page);
+        addSettingsRow(system, label("无障碍", 15, PhoneControlPanel.TEXT), "无障碍",
+                "在系统设置中启用 XR Desk Input，以便在眼镜副屏上使用触控、文字输入和截屏。系统启用后可能需要等待服务连接。");
+        accessibilityStatus = addSettingsDescription(system, "");
+        system.addView(action("打开无障碍设置", 0xff202c3a, 0xffedf3f9,
+                () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))),
+                new LinearLayout.LayoutParams(-1, dp(48)));
         if (Build.VERSION.SDK_INT >= 31) {
-            wirelessBackSwitch = new Switch(this);
-            wirelessBackSwitch.setTextColor(0xffd8e4ef);
-            wirelessBackSwitch.setTextSize(14);
-            wirelessBackSwitch.setPadding(dp(8), 0, dp(8), 0);
-            wirelessBackSwitch.setBackground(PhoneControlPanel.surface(this, 0xff17202c, 12, 0xff314255));
-            wirelessBackSwitch.setContentDescription("副屏返回助手");
-            wirelessBackSwitch.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View view) { toggleWirelessBack(); }
-            });
-            page.addView(wirelessBackSwitch, new LinearLayout.LayoutParams(-1, dp(48)));
-        } else {
-            addSettingsDescription(page, "无线调试助手需要 Android 12 或更新版本。");
+            Button notifications = action("配对通知设置", 0xff202c3a, 0xffedf3f9, this::openNotificationSettings);
+            LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-1, dp(48));
+            spacing.topMargin = dp(6);
+            system.addView(notifications, spacing);
         }
+
+        addSettingsHeading(page, "无线 ADB");
+        LinearLayout adb = settingsCard(page);
+        if (Build.VERSION.SDK_INT >= 31) {
+            addSettingsRow(adb, label("无线调试配对", 15, PhoneControlPanel.TEXT), "无线调试配对",
+                    "在系统无线调试中使用配对码配对一次。打开 XR Desk 时会自动尝试用原来的配对连接，关闭 Desk 时会退出助手。");
+            wirelessStatus = addSettingsDescription(adb, "");
+            wirelessConnect = action("配对无线 ADB", 0xff202c3a, 0xffedf3f9, this::connectWirelessAssistant);
+            adb.addView(wirelessConnect, new LinearLayout.LayoutParams(-1, dp(48)));
+            wirelessBackSwitch = settingsSwitch("副屏返回助手");
+            wirelessBackSwitch.setOnClickListener(view -> toggleWirelessBack());
+            addSettingsRow(adb, wirelessBackSwitch, "副屏返回助手",
+                    "使用无线 ADB 将返回操作发到当前眼镜副屏，默认手势为双指轻点。");
+            fixedSbsSwitch = settingsSwitch("固定 SBS（试验）");
+            fixedSbsSwitch.setEnabled(Build.VERSION.SDK_INT >= 33);
+            fixedSbsSwitch.setChecked(preferFixedSbs);
+            fixedSbsSwitch.setOnClickListener(view -> {
+                preferFixedSbs = fixedSbsSwitch.isChecked();
+                getPreferences(MODE_PRIVATE).edit().putBoolean(PREFER_FIXED_SBS, preferFixedSbs).apply();
+                if (preferFixedSbs && !BackInputBridge.isReady()) connectWirelessAssistant();
+            });
+            addSettingsRow(adb, fixedSbsSwitch, "固定 SBS",
+                    "Android 13 或更新版本可用。连接眼镜时启用，桌面、浏览器和 WebXR 共用双目输出。普通应用只渲染一次，画面送到左右眼。助手不可用时使用常规显示模式。修改后重新连接眼镜即可生效。");
+        } else {
+            addSettingsDescription(adb, "无线调试助手需要 Android 12 或更新版本。");
+        }
+        Switch recovery = settingsSwitch("划卡后自动恢复无障碍");
+        recovery.setChecked(AccessibilityRecovery.isEnabled(this));
+        recovery.setOnCheckedChangeListener((button, enabled) -> {
+            AccessibilityRecovery.setEnabled(this, enabled);
+            refreshAccessibilityRecoveryStatus();
+        });
+        addSettingsRow(adb, recovery, "划卡后自动恢复无障碍",
+                "仅在小米划卡清理前 XR Desk Input 已连接、且从手机桌面重开时恢复。需用 ADB 单独授予 WRITE_SECURE_SETTINGS。\n\nadb shell pm grant com.xrdesk android.permission.WRITE_SECURE_SETTINGS");
+        accessibilityRecoveryStatus = addSettingsDescription(adb, "");
+
         addGyroSettings(page);
         addSettingsHeading(page, "手势绑定");
+        page = settingsCard(page);
+        addSettingsRow(page, label("三指手势", 15, PhoneControlPanel.TEXT), "三指手势",
+                "默认上滑打开桌面，下滑收起抽屉。右滑切到左邻工作区，左滑切到右邻工作区。小米手机若优先触发系统手势，可在系统设置 → 更多设置 → 快捷手势中关闭三指下滑截屏和三指长按区域截屏。");
+        page.addView(action("打开系统设置", 0xff202c3a, 0xffedf3f9,
+                () -> startActivity(new Intent(Settings.ACTION_SETTINGS))),
+                new LinearLayout.LayoutParams(-1, dp(48)));
         RadioGroup profiles = new RadioGroup(this);
         profiles.setOrientation(RadioGroup.HORIZONTAL);
         RadioButton trackpad = addBindingProfile(profiles, "触控板模式");
@@ -367,7 +436,8 @@ public class MainActivity extends Activity {
             }
         });
         page.addView(profiles, new LinearLayout.LayoutParams(-1, -2));
-        addSettingsDescription(page, "关闭当前工作区默认未绑定。独立任务会移出工作区，由 Android 管理。绑定单指轻点后，单次轻点会执行所选动作。");
+        addSettingsRow(page, label("手势操作", 15, PhoneControlPanel.TEXT), "手势操作",
+                "关闭当前工作区默认未绑定。独立任务移出工作区后由 Android 管理。绑定单指轻点后，单次轻点会执行所选动作。");
         for (Action operation : Action.values()) {
             addGestureBindingRow(page, operation);
         }
@@ -420,9 +490,8 @@ public class MainActivity extends Activity {
 
     private void addGyroSettings(LinearLayout page) {
         addSettingsHeading(page, "光标控制");
-        Switch enabled = new Switch(this);
-        enabled.setText("使用手机陀螺仪作为鼠标");
-        enabled.setTextColor(0xffedf3f9);
+        page = settingsCard(page);
+        Switch enabled = settingsSwitch("使用手机陀螺仪作为鼠标");
         enabled.setChecked(gyroEnabled);
         enabled.setEnabled(phoneGyro.isAvailable());
         enabled.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
@@ -434,10 +503,9 @@ public class MainActivity extends Activity {
                 refreshControls();
             }
         });
-        page.addView(enabled, new LinearLayout.LayoutParams(-1, dp(48)));
-        addSettingsDescription(page, phoneGyro.isAvailable()
-                ? "旋转手机移动光标，触控区继续接收轻点和手势。点「复位」将当前朝向设为屏幕中心。"
-                : "此设备没有可用的旋转传感器。");
+        addSettingsRow(page, enabled, "手机陀螺仪鼠标",
+                "旋转手机移动光标，触控区继续接收轻点和手势。点「复位」将当前朝向设为屏幕中心。");
+        if (!phoneGyro.isAvailable()) addSettingsDescription(page, "此设备没有可用的旋转传感器。");
         int setting = pointerPreferences.sensitivity();
         TextView speedLabel = addSettingsDescription(page, gyroSensitivityLabel(setting));
         SeekBar speed = new SeekBar(this);
@@ -519,6 +587,47 @@ public class MainActivity extends Activity {
         page.addView(heading);
     }
 
+    private LinearLayout settingsCard(LinearLayout page) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(4), dp(12), dp(10));
+        card.setBackground(PhoneControlPanel.surface(this, 0xff17202c, 14, 0xff314255));
+        page.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        return card;
+    }
+
+    private Switch settingsSwitch(String text) {
+        Switch view = new Switch(this);
+        view.setText(text);
+        view.setTextColor(PhoneControlPanel.TEXT);
+        view.setTextSize(14);
+        view.setMinHeight(dp(48));
+        view.setSwitchPadding(dp(8));
+        return view;
+    }
+
+    private void addSettingsRow(LinearLayout card, View content, String title, String details) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(content, new LinearLayout.LayoutParams(0, -2, 1));
+
+        FrameLayout help = new FrameLayout(this);
+        help.setContentDescription(title + "说明");
+        help.setFocusable(true);
+        help.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        help.setBackground(new RippleDrawable(ColorStateList.valueOf(0x447cb6ff), null,
+                PhoneControlPanel.surface(this, 0xffffffff, 24, 0)));
+        TextView mark = label("?", 14, 0xffb6cee5);
+        mark.setGravity(Gravity.CENTER);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        mark.setBackground(PhoneControlPanel.surface(this, 0x00000000, 11, 0xff8299b0));
+        help.addView(mark, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        help.setOnClickListener(view -> new AlertDialog.Builder(this)
+                .setTitle(title).setMessage(details).setPositiveButton("关闭", null).show());
+        row.addView(help, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
     private TextView addSettingsDescription(LinearLayout page, String text) {
         TextView description = label(text, 14, 0xffa6b8ca);
         description.setLineSpacing(dp(3), 1);
@@ -556,7 +665,7 @@ public class MainActivity extends Activity {
 
     private void refreshControls() {
         boolean connected = targetDisplayId >= 0;
-        boolean inputReady = XrInputService.get() != null;
+
         connectionButton.setText(connected ? "断开连接" : deskRequested ? "取消连接" : "连接眼镜");
         desktopButton.setEnabled(connected);
         desktopButton.setAlpha(connected ? 1f : 0.5f);
@@ -566,11 +675,25 @@ public class MainActivity extends Activity {
         updateGyroListening();
         updateInputButton();
         updateKeyboardMode();
-        if (!inputReady) statusView.setText("请先启用 XR Desk 无障碍服务");
-        else if (connected) statusView.setText("眼镜已连接  ·  " + dispW + " × " + dispH);
-        else statusView.setText(deskRequested ? "等待眼镜连接…" : "眼镜未连接");
-        accessibilityStatus.setText(inputReady ? "XR Desk Input 已启用" : "XR Desk Input 未启用");
+        if (XrInputService.get() == null) {
+            String message = XrInputService.unavailableMessage(this);
+            statusView.setText(message);
+            accessibilityStatus.setText(message);
+        } else {
+            accessibilityStatus.setText("XR Desk Input 已启用");
+            statusView.setText(connected ? "眼镜已连接  ·  " + dispW + " × " + dispH
+                    : deskRequested ? "等待眼镜连接…" : "眼镜未连接");
+        }
+        refreshAccessibilityRecoveryStatus();
         refreshBackSwitch();
+    }
+
+    private void refreshAccessibilityRecoveryStatus() {
+        if (AccessibilityRecovery.canWriteSettings(this)) {
+            accessibilityRecoveryStatus.setText("已授予恢复权限");
+        } else {
+            accessibilityRecoveryStatus.setText("恢复权限未授予");
+        }
     }
 
     private void updateScreenshotButton() {
@@ -596,12 +719,20 @@ public class MainActivity extends Activity {
 
     private void refreshBackSwitch() {
         if (wirelessBackSwitch == null) return;
-        boolean enabled = BackInputBridge.isEnabled();
         boolean ready = BackInputBridge.isReady();
-        wirelessBackSwitch.setChecked(enabled && ready);
+        boolean paired = WirelessBackAccess.isPaired(this);
+        if (ready) wirelessBackFailed = false;
+        wirelessBackSwitch.setChecked(BackInputBridge.isEnabled() && ready);
         wirelessBackSwitch.setEnabled(!wirelessBackStarting);
-        wirelessBackSwitch.setText(wirelessBackStarting ? "启动中" :
-                enabled && !ready && !WirelessBackAccess.isPaired(this) ? "返回待配对" : "副屏返回");
+        wirelessStatus.setText(wirelessBackStarting ? "正在连接助手…" : ready ? "助手已连接"
+                : wirelessBackFailed ? "助手连接失败" : paired ? "已配对 · 助手未连接" : "未配对");
+        wirelessConnect.setText(ready ? "重新配对" : paired ? "连接助手" : "配对无线 ADB");
+        wirelessConnect.setEnabled(!wirelessBackStarting);
+    }
+
+    private void connectWirelessAssistant() {
+        if (!BackInputBridge.isReady() && WirelessBackAccess.isPaired(this)) startWirelessBack(true, 0);
+        else showPairing();
     }
 
     private void toggleWirelessBack() {
@@ -618,7 +749,7 @@ public class MainActivity extends Activity {
     }
 
     private void showPairing() {
-        new AlertDialog.Builder(this).setTitle("配对副屏返回")
+        new AlertDialog.Builder(this).setTitle("配对无线 ADB")
                 .setMessage("在无线调试里打开「使用配对码配对设备」。保持系统窗口打开，点击屏幕顶部的「XR Desk 配对」。")
                 .setNegativeButton("取消", null)
                 .setNeutralButton("其他方式", new android.content.DialogInterface.OnClickListener() {
@@ -632,7 +763,7 @@ public class MainActivity extends Activity {
                     public void onClick(android.content.DialogInterface dialog, int which) {
                         XrInputService service = XrInputService.get();
                         if (service == null) {
-                            android.widget.Toast.makeText(MainActivity.this, "请先启用 XR Desk 无障碍服务",
+                            android.widget.Toast.makeText(MainActivity.this, XrInputService.unavailableMessage(MainActivity.this),
                                     android.widget.Toast.LENGTH_LONG).show();
                             return;
                         }
@@ -672,7 +803,7 @@ public class MainActivity extends Activity {
         form.addView(notification, new LinearLayout.LayoutParams(-1, dp(44)));
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("配对副屏返回")
+                .setTitle("配对无线 ADB")
                 .setMessage("在无线调试里打开「使用配对码配对设备」。记下六位码和配对端口，用最近任务切回这个窗口。")
                 .setView(form)
                 .setNegativeButton("取消", null)
@@ -753,11 +884,15 @@ public class MainActivity extends Activity {
         }
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) {
-            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            openNotificationSettings();
             return;
         }
         WirelessPairingReceiver.begin(this);
+    }
+
+    private void openNotificationSettings() {
+        startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
     }
 
     @Override
@@ -782,10 +917,11 @@ public class MainActivity extends Activity {
             public void run() {
                 boolean started = false;
                 try {
+                    if (!BackInputBridge.isSessionOpen()) return;
                     WirelessBackAccess.start(app, port);
                     started = true;
                 } catch (Exception e) {
-                    WirelessBackAccess.logFailure("Start", e);
+                    Log.w("XRDeskBack", "Could not start Back helper", e);
                 }
                 boolean success = started;
                 runOnUiThread(new Runnable() {
@@ -793,7 +929,9 @@ public class MainActivity extends Activity {
                     public void run() {
                         if (isDestroyed()) return;
                         wirelessBackStarting = false;
+                        wirelessBackFailed = !success;
                         refreshBackSwitch();
+                        if (waitingForDisplayAssistant && deskRequested) continueDeskConnection();
                         if (!success && manual && hasWindowFocus()) showWirelessBackRetry();
                     }
                 });
@@ -802,7 +940,7 @@ public class MainActivity extends Activity {
     }
 
     private void showWirelessBackRetry() {
-        new AlertDialog.Builder(this).setTitle("副屏返回未启动")
+        new AlertDialog.Builder(this).setTitle("无线 ADB 助手未连接")
                 .setMessage("请确认「无线调试」已开启。可以填写该页面的连接端口，或重新配对。")
                 .setNegativeButton("关闭", null)
                 .setNeutralButton("重新配对", new android.content.DialogInterface.OnClickListener() {
@@ -1145,7 +1283,7 @@ public class MainActivity extends Activity {
         if (session.isTransitioning()) return null;
         XrInputService svc = XrInputService.get();
         if (svc == null || targetDisplayId < 0) {
-            status("无障碍未开启或未启动");
+            status(svc == null ? XrInputService.unavailableMessage(this) : "请先点“连接眼镜”");
             return null;
         }
         return svc.beginTouch(targetDisplayId, x, y);
@@ -1186,31 +1324,44 @@ public class MainActivity extends Activity {
     // ---- actions -------------------------------------------------------------
 
     private void startDesk() {
-        deskRequested = true;
         if (runtime != null) {
             if (displayGranted && targetDisplayId >= 0) bringDesktop();
             return;
         }
+        if (waitingForDisplayAssistant) return;
+        deskRequested = true;
+        refreshControls();
+        if (preferFixedSbs && Build.VERSION.SDK_INT >= 33 && !BackInputBridge.isReady()
+                && (wirelessBackStarting || WirelessBackAccess.isPaired(this))) {
+            waitingForDisplayAssistant = true;
+            status("正在连接无线 ADB 助手…");
+            startWirelessBack(false, 0);
+        } else {
+            continueDeskConnection();
+        }
+    }
+
+    private void continueDeskConnection() {
+        waitingForDisplayAssistant = false;
+        IDisplayAssistant assistant = preferFixedSbs && Build.VERSION.SDK_INT >= 33
+                ? BackInputBridge.displayAssistant() : null;
+        if (preferFixedSbs && assistant == null) {
+            showDisplayFallback("无线 ADB 显示助手未连接");
+        }
+        openDeskRuntime(assistant);
+    }
+
+    private void showDisplayFallback(String reason) {
+        android.widget.Toast.makeText(this, reason + "，使用常规显示模式",
+                android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private void openDeskRuntime(IDisplayAssistant assistant) {
+        fixedSbs = assistant != null;
         status("等待眼镜外接屏");
-        runtime = new RuntimeClient(this, false, false, new RuntimeClient.Listener() {
+        RuntimeClient.Listener listener = new RuntimeClient.Listener() {
             @Override public void target(int display, boolean stereo) {
-                if (!deskRequested || isDestroyed()) return;
-                if (display < 0) {
-                    suspendDesk();
-                    return;
-                }
-                Display glasses = displays.getDisplay(display);
-                if (glasses == null) return;
-                displayGranted = true;
-                targetDisplayId = display;
-                updateDisplaySize(glasses);
-                setCursor(dispW / 2f, dispH / 2f);
-                session.attachDisplay(display);
-                if (gyroEnabled) phoneGyro.resetMode();
-                bringDesktop();
-                updateCursor();
-                refreshControls();
-                status("已启动到眼镜屏 " + display + " · " + dispW + "×" + dispH);
+                attachDeskDisplay(display);
             }
 
             @Override public void settingsChanged() {
@@ -1222,9 +1373,66 @@ public class MainActivity extends Activity {
             @Override public void unavailable(String reason) {
                 runtime = null;
                 suspendDesk();
-                status(reason);
+                if (fixedSbs && deskRequested) {
+                    showDisplayFallback(reason);
+                    openDeskRuntime(null);
+                } else {
+                    status(reason);
+                }
+            }
+        };
+        if (fixedSbs) {
+            runtime = RuntimeClient.forCompositor(this, false, assistant, listener);
+        } else {
+            runtime = new RuntimeClient(this, false, false, listener);
+        }
+    }
+
+    private void attachDeskDisplay(int display) {
+        if (!deskRequested || isDestroyed()) return;
+        if (display < 0) {
+            suspendDesk();
+            return;
+        }
+        Display glasses = displays.getDisplay(display);
+        if (glasses == null) return;
+        displayGranted = true;
+        targetDisplayId = display;
+        updateDisplaySize(glasses);
+        setCursor(dispW / 2f, dispH / 2f);
+        session.attachDisplay(display);
+        if (gyroEnabled) phoneGyro.resetMode();
+        bringDesktop();
+        updateCursor();
+        refreshControls();
+        status("已启动到眼镜屏 " + display + " · " + dispW + "×" + dispH);
+    }
+
+    void showCompositedDesk(DesktopActivity drawer) {
+        RuntimeClient client = runtime;
+        if (!fixedSbs || client == null) return;
+        CompositedDisplay.afterFrame(drawer, () -> {
+            if (runtime == client && phoneResumed && drawer.getDisplay() != null
+                    && drawer.getDisplay().getDisplayId() == targetDisplayId) {
+                freezeCompositedDesk(false);
+                client.presentCompositedSession(false);
             }
         });
+    }
+
+    boolean usesFixedSbs() { return fixedSbs; }
+
+    void freezeCompositedDesk(boolean frozen) {
+        if (!fixedSbs || runtime == null) return;
+        ui.removeCallbacks(thawCompositedDesk);
+        runtime.freezeCompositedSession(frozen);
+        if (frozen) ui.postDelayed(thawCompositedDesk, 6500);
+    }
+
+    void resumeCompositedDeskAfterLaunch() {
+        if (!fixedSbs || runtime == null) return;
+        ui.removeCallbacks(thawCompositedDesk);
+        ui.postDelayed(thawCompositedDesk, 160);
     }
 
     private void suspendDesk() {
@@ -1262,6 +1470,7 @@ public class MainActivity extends Activity {
             component = new ComponentName(pkg, entry.activityInfo.name);
         }
         intent.setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.putExtra(CompositedDisplay.EXTRA_FIXED_SBS, fixedSbs && displayGranted);
         if (url != null) intent.putExtra("url", url);
         android.app.ActivityOptions options = android.app.ActivityOptions.makeBasic();
         options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
@@ -1444,8 +1653,11 @@ public class MainActivity extends Activity {
 
     private void stopDesk() {
         deskRequested = false;
+        waitingForDisplayAssistant = false;
+        ui.removeCallbacks(thawCompositedDesk);
         if (runtime != null) runtime.close();
         runtime = null;
+        fixedSbs = false;
         displayGranted = false;
         detachDesk();
     }
@@ -1472,7 +1684,7 @@ public class MainActivity extends Activity {
         }
         XrInputService svc = XrInputService.get();
         if (svc == null) {
-            status("无障碍服务未开启");
+            status(XrInputService.unavailableMessage(this));
             return;
         }
         if (targetDisplayId < 0) {
@@ -1514,7 +1726,7 @@ public class MainActivity extends Activity {
         if (session.isTransitioning()) return;
         XrInputService svc = XrInputService.get();
         if (svc == null || targetDisplayId < 0) {
-            status("无障碍未开启或未启动");
+            status(svc == null ? XrInputService.unavailableMessage(this) : "请先点“连接眼镜”");
             return;
         }
         boolean ok = svc.longPress(targetDisplayId, cursorX, cursorY);
@@ -1560,7 +1772,7 @@ public class MainActivity extends Activity {
         }
         XrInputService svc = XrInputService.get();
         if (svc == null) {
-            status("无障碍服务未开启");
+            status(XrInputService.unavailableMessage(this));
         } else if (targetDisplayId < 0) {
             status("请先点“连接眼镜”");
         } else {
@@ -1573,7 +1785,7 @@ public class MainActivity extends Activity {
     private void global(int which) {
         XrInputService svc = XrInputService.get();
         if (svc == null) {
-            status("无障碍服务未开启");
+            status(XrInputService.unavailableMessage(this));
             return;
         }
         boolean ok = which == 0 ? svc.globalHome() : which == 1 ? svc.globalBack()

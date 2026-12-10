@@ -2,6 +2,7 @@ package com.xrdesk;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -15,6 +16,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.util.SparseArray;
 import android.view.Display;
@@ -56,10 +58,34 @@ public class XrInputService extends AccessibilityService {
         return instance;
     }
 
+    static String unavailableMessage(Context context) {
+        // The user's selection persists independently of the live service binding.
+        String enabled;
+        try {
+            enabled = Settings.Secure.getString(context.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        } catch (SecurityException unavailable) {
+            return "XR Desk Input 未连接，请检查系统无障碍设置";
+        }
+        return isListed(context, enabled) ? "XR Desk Input 已启用，等待系统连接"
+                : "请在无障碍设置中启用 XR Desk Input";
+    }
+
+    static boolean isListed(Context context, String enabled) {
+        ComponentName input = new ComponentName(context, XrInputService.class);
+        if (enabled != null) {
+            for (String entry : enabled.split(":")) {
+                if (input.equals(ComponentName.unflattenFromString(entry))) return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        if (AccessibilityRecovery.isEnabled(this)) AccessibilityRecovery.recordConnection(this, true);
         Log.i(TAG, "accessibility service connected");
         MainActivity controls = WorkspaceSession.get(this).controls;
         if (controls != null) controls.inputServiceChanged();
@@ -67,6 +93,7 @@ public class XrInputService extends AccessibilityService {
 
     @Override
     public boolean onUnbind(Intent intent) {
+        if (AccessibilityRecovery.isEnabled(this)) AccessibilityRecovery.recordConnection(this, false);
         deferSoftKeyboard(false);
         pairingPanel.close();
         WorkspaceSession.get(this).clearMotionAndPreviews();

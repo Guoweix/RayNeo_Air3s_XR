@@ -79,7 +79,7 @@ public final class WirelessPairingReceiver extends BroadcastReceiver {
             public void run() {
                 try {
                     if (WirelessBackAccess.pair(context, fields[0], port)) {
-                        show(context, "XR Desk 已配对", "回到 XR Desk 会自动启动副屏返回。");
+                        show(context, "XR Desk 已配对", "回到 XR Desk 会自动连接无线 ADB 助手。");
                     } else {
                         show(context, "配对未完成", "请重新生成配对码，然后再试一次。");
                     }

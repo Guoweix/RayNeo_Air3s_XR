@@ -5,6 +5,7 @@ import android.app.ActivityOptions;
 import android.content.Intent;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
+import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -24,7 +25,7 @@ import java.util.concurrent.Executors;
 
 public final class XrRuntimeService extends Service {
     static final String TAG = "XrRuntime";
-    static final int VERSION = 4;
+    static final int VERSION = 6;
     static final String BIND_PERMISSION = "com.xrdesk.permission.XR_RUNTIME";
     static final int HOST_PORT = 34873;
     private static volatile XrRuntimeService outputHost;
@@ -35,6 +36,9 @@ public final class XrRuntimeService extends Service {
     private Lease desk;
     private Lease xrApp;
     private final Map<IBinder, Lease> composited = new HashMap<>();
+    private IDisplayAssistant displayAssistant;
+    private IBinder.DeathRecipient displayAssistantDeath;
+    private final IBinder displayOwner = new Binder();
     private Lease visibleComposited;
     private RuntimeStereoOutput output;
     private RuntimeOutputActivity outputActivity;
@@ -42,6 +46,7 @@ public final class XrRuntimeService extends Service {
     private int outputLaunch;
     private int outputGeneration;
     private boolean preparingOutput;
+    private final Runnable releaseIdleOutput = this::finishCompositedSession;
     private UsbImuPoseSource imu;
     private boolean switching;
     private boolean restoring;
@@ -83,6 +88,8 @@ public final class XrRuntimeService extends Service {
         boolean requestedStereo;
         RuntimeStereoOutput.Input monoInput;
         RuntimeStereoOutput.Input stereoInput;
+        int logicalDisplay = -1;
+        final Runnable prepareDisplay = () -> prepareCompositedDisplay(this);
         final Runnable prepare = () -> prepareXrApp(this);
         final String id = java.util.UUID.randomUUID().toString();
 
@@ -170,8 +177,8 @@ public final class XrRuntimeService extends Service {
             else if (operation == 3) HeadPoseBridge.INSTANCE.recenter();
         }
 
-        @Override public boolean requestCompositedSession(IBinder token) {
-            return requestComposited(token, getCallingUid());
+        @Override public boolean requestCompositedSession(IBinder token, boolean stereo, IDisplayAssistant assistant) {
+            return requestComposited(token, getCallingUid(), stereo, assistant);
         }
 
         @Override public Surface compositorSurface(IBinder token, boolean stereo) {
@@ -186,12 +193,19 @@ public final class XrRuntimeService extends Service {
         @Override public boolean presentCompositedSession(IBinder token, boolean stereo) {
             synchronized (XrRuntimeService.this) {
                 Lease lease = findComposited(token, getCallingUid());
-                if (lease == null) return false;
-                lease.requestedStereo = stereo;
+                if (lease == null || lease.requestedStereo != stereo) return false;
                 if (visibleComposited != lease) HeadPoseBridge.INSTANCE.clearRecenter();
                 visibleComposited = lease;
                 presentOutput();
                 return true;
+            }
+        }
+
+        @Override public void freezeCompositedSession(IBinder token, boolean frozen) {
+            synchronized (XrRuntimeService.this) {
+                Lease lease = findComposited(token, getCallingUid());
+                if (lease == null || output == null) return;
+                output.freeze(inputFor(lease, lease.requestedStereo), frozen);
             }
         }
     };
@@ -220,7 +234,8 @@ public final class XrRuntimeService extends Service {
     }
 
     private synchronized boolean request(IBinder token, int uid, boolean immersive, boolean stereo, int previousMode) {
-        if (ownership == null || token == null || !composited.isEmpty()) return false;
+        if (ownership == null || token == null || !composited.isEmpty()
+                || handler.hasCallbacks(releaseIdleOutput)) return false;
         Lease current = immersive ? xrApp : desk;
         if (current != null && current.token.equals(token) && current.uid == uid) return true;
         if (!immersive && current != null) return false;
@@ -275,10 +290,17 @@ public final class XrRuntimeService extends Service {
             state.putBoolean("visible", lease == visibleComposited);
             state.putBoolean("requestedStereo", lease.requestedStereo);
             state.putInt("outputGeneration", outputGeneration);
-            if (output != null) {
-                state.putInt("display", outputDisplay);
-                state.putBoolean("stereo", true);
+            if (displayAssistant == null || !displayAssistant.asBinder().isBinderAlive()) {
+                state.putString("error", "无线 ADB 显示助手未连接");
+                return state;
+            }
+            if (lease.logicalDisplay >= 0) {
+                Display display = getSystemService(DisplayManager.class).getDisplay(lease.logicalDisplay);
+                if (display != null) state.putInt("display", lease.logicalDisplay);
+                state.putBoolean("stereo", lease.requestedStereo);
                 putEyeProfile(state, RuntimeStereoOutput.EYE_WIDTH, RuntimeStereoOutput.EYE_HEIGHT);
+            } else if (output != null && error == null && !handler.hasCallbacks(lease.prepareDisplay)) {
+                handler.post(lease.prepareDisplay);
             }
             if (error != null) state.putString("error", error);
             return state;
@@ -330,20 +352,50 @@ public final class XrRuntimeService extends Service {
         return lease != null && lease.uid == uid ? lease : null;
     }
 
-    private synchronized boolean requestComposited(IBinder token, int uid) {
+    private synchronized boolean requestComposited(IBinder token, int uid, boolean stereo,
+            IDisplayAssistant assistant) {
         if (ownership == null || token == null || desk != null || xrApp != null || restoring) return false;
         if (composited.containsKey(token)) return findComposited(token, uid) != null;
-        Lease lease = new Lease(token, uid, false);
+        Lease lease = new Lease(token, uid, stereo);
         try {
             token.linkToDeath(lease, 0);
         } catch (RemoteException dead) {
             return false;
         }
-        if (composited.isEmpty()) error = null;
+        if (composited.isEmpty()) {
+            error = null;
+            if (assistant != null) watchDisplayAssistant(assistant);
+        }
+        handler.removeCallbacks(releaseIdleOutput);
         composited.put(token, lease);
         Log.i(TAG, "composited session=" + lease.id + " registered");
         if (output == null) scheduleOutput();
         return true;
+    }
+
+    private void watchDisplayAssistant(IDisplayAssistant assistant) {
+        if (displayAssistant == assistant) return;
+        if (displayAssistant != null) {
+            displayAssistant.asBinder().unlinkToDeath(displayAssistantDeath, 0);
+        }
+        displayAssistant = null;
+        displayAssistantDeath = null;
+        if (assistant == null) return;
+        IBinder.DeathRecipient died = () -> handler.post(() -> {
+            synchronized (XrRuntimeService.this) {
+                if (displayAssistant != assistant) return;
+                watchDisplayAssistant(null);
+                closeOutput();
+                stopTracking();
+            }
+        });
+        try {
+            assistant.asBinder().linkToDeath(died, 0);
+            displayAssistant = assistant;
+            displayAssistantDeath = died;
+        } catch (RemoteException dead) {
+            Log.w(TAG, "Display assistant already disconnected", dead);
+        }
     }
 
     private void scheduleOutput() {
@@ -355,6 +407,10 @@ public final class XrRuntimeService extends Service {
     private synchronized void prepareOutput() {
         preparingOutput = false;
         if (composited.isEmpty() || outputDisplay >= 0 || switching || restoring) return;
+        if (displayAssistant == null || !displayAssistant.asBinder().isBinderAlive()) {
+            error = "无线 ADB 显示助手未连接";
+            return;
+        }
         Display display = findGlasses(this);
         if (display == null) return;
         error = null;
@@ -389,6 +445,10 @@ public final class XrRuntimeService extends Service {
 
     static XrRuntimeService outputHost() { return outputHost; }
 
+    synchronized android.view.SurfaceView outputView() {
+        return output == null ? null : output.view();
+    }
+
     synchronized boolean attachOutput(RuntimeOutputActivity activity, int launch) {
         Display display = activity.getDisplay();
         if (composited.isEmpty() || output != null || outputLaunch != launch
@@ -419,8 +479,38 @@ public final class XrRuntimeService extends Service {
 
     private synchronized void invalidateOutputInputs(RuntimeStereoOutput invalidated) {
         if (output != invalidated) return;
+        for (Lease lease : composited.values()) releaseCompositedDisplay(lease);
         ++outputGeneration;
         presentOutput();
+    }
+
+    private synchronized void prepareCompositedDisplay(Lease lease) {
+        if (findComposited(lease.token, lease.uid) != lease || output == null || lease.logicalDisplay >= 0
+                || displayAssistant == null) return;
+        boolean stereo = lease.requestedStereo;
+        Surface surface = inputFor(lease, stereo).copySurface();
+        if (surface == null) return;
+        try {
+            lease.logicalDisplay = displayAssistant.createDisplay(displayOwner, stereo, surface);
+            if (lease.logicalDisplay < 0) error = "无法创建固定 SBS 虚拟显示";
+        } catch (RemoteException | RuntimeException failure) {
+            Log.w(TAG, "Cannot create trusted compositor input", failure);
+            error = "无法创建固定 SBS 虚拟显示";
+        } finally {
+            surface.release();
+        }
+    }
+
+    private void releaseCompositedDisplay(Lease lease) {
+        handler.removeCallbacks(lease.prepareDisplay);
+        int display = lease.logicalDisplay;
+        lease.logicalDisplay = -1;
+        if (display < 0 || displayAssistant == null) return;
+        try {
+            displayAssistant.releaseDisplay(display);
+        } catch (RemoteException dead) {
+            Log.w(TAG, "Display assistant disconnected", dead);
+        }
     }
 
     private RuntimeStereoOutput.Input inputFor(Lease lease, boolean stereo) {
@@ -443,6 +533,7 @@ public final class XrRuntimeService extends Service {
         outputDisplay = -1;
         RuntimeStereoOutput closing = output;
         output = null;
+        for (Lease lease : composited.values()) releaseCompositedDisplay(lease);
         if (closing != null) {
             ++outputGeneration;
             closing.close();
@@ -542,6 +633,7 @@ public final class XrRuntimeService extends Service {
         switching = false;
         stableId = display.getDisplayId();
         if (!restoring && !composited.isEmpty()) {
+            if (displayAssistant == null) return;
             if (isStereo(display) || PhoneGyroMouse.isEmulator()) openOutput(display);
             else switchMode(true);
             return;
@@ -584,15 +676,15 @@ public final class XrRuntimeService extends Service {
                 output.remove(lease.monoInput);
                 output.remove(lease.stereoInput);
             }
+            releaseCompositedDisplay(lease);
             if (visibleComposited == lease) {
                 visibleComposited = null;
                 presentOutput();
             }
             Log.i(TAG, "composited session=" + lease.id + " released");
             if (composited.isEmpty()) {
-                closeOutput();
-                stopTracking();
-                if (!switching) restoreMode();
+                // A standalone Browser can release its session before Desk has bound to this host.
+                handler.postDelayed(releaseIdleOutput, 2500);
             }
             return;
         }
@@ -605,6 +697,14 @@ public final class XrRuntimeService extends Service {
         }
         xrApp = null;
         handler.removeCallbacks(lease.prepare);
+        stopTracking();
+        if (!switching) restoreMode();
+    }
+
+    private synchronized void finishCompositedSession() {
+        if (!composited.isEmpty()) return;
+        closeOutput();
+        watchDisplayAssistant(null);
         stopTracking();
         if (!switching) restoreMode();
     }
@@ -641,6 +741,7 @@ public final class XrRuntimeService extends Service {
         getSystemService(DisplayManager.class).unregisterDisplayListener(displayObserver);
         stopTracking();
         closeOutput();
+        watchDisplayAssistant(null);
         handler.removeCallbacksAndMessages(null);
         modeWorker.shutdownNow();
         if (ownership != null) {
@@ -654,7 +755,8 @@ public final class XrRuntimeService extends Service {
     static Display findGlasses(android.content.Context context) {
         DisplayManager displays = context.getSystemService(DisplayManager.class);
         for (Display display : displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
-            if (display.isValid() && display.getDisplayId() != Display.DEFAULT_DISPLAY) return display;
+            if (display.isValid() && display.getDisplayId() != Display.DEFAULT_DISPLAY
+                    && !display.getName().startsWith(CompositedDisplay.DISPLAY_PREFIX)) return display;
         }
         return null;
     }

@@ -22,6 +22,7 @@ device() {
 }
 
 BROWSER_ONLY="${XRDESK_BROWSER_ONLY:-false}"
+FIXED_SBS_ONLY="${XRDESK_FIXED_SBS_ONLY:-false}"
 if [[ "${XRDESK_IMU_CHECKS:-false}" == true || "${XRDESK_BROWSER_DEFAULTS:-false}" == true \
         || "${XRDESK_BOOKMARK_CHECKS:-false}" == true || -n "${XRDESK_BROWSER_FEATURE:-}" ]]; then
     BROWSER_ONLY=true
@@ -64,7 +65,7 @@ if [[ "$BROWSER_ONLY" != true ]]; then
     # Fill a 40-slot desktop page so the paging checks still exercise two pages.
     fixtures=(alpha bravo charlie escape)
     for i in {01..26}; do fixtures+=("overflow$i"); done
-    if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then fixtures=(alpha); fi
+    if [[ "${XRDESK_INPUT_ONLY:-false}" == true || "$FIXED_SBS_ONLY" == true ]]; then fixtures=(alpha); fi
     for fixture in "${fixtures[@]}"; do
         label="XR ${fixture^}"
         if [[ "$fixture" == overflow* ]]; then label="ZZ Test ${fixture#overflow}"; fi
@@ -104,6 +105,7 @@ device shell input keyevent 82
 device shell settings delete global overlay_display_devices
 browser_width="${XRDESK_BROWSER_WIDTH:-1920}"
 if [[ "$BROWSER_ONLY" != true ]]; then browser_width=1920; fi
+if [[ "$FIXED_SBS_ONLY" == true ]]; then browser_width=3840; fi
 [[ "$browser_width" == 1920 || "$browser_width" == 3840 ]]
 add_secondary() {
     device emu multidisplay add 1 "$browser_width" 1080 160 0 | tr -d '\r' | grep -qx OK
@@ -111,11 +113,12 @@ add_secondary() {
 mode_reader=
 mode_worker=
 cleanup_emulator_tests() {
+    if [[ "$FIXED_SBS_ONLY" == true ]]; then device emu screenrecord stop >/dev/null || true; fi
     if [[ -n "$mode_reader" ]]; then kill "$mode_reader" 2>/dev/null || true; fi
     if [[ -n "$mode_worker" ]]; then wait "$mode_worker" 2>/dev/null || true; fi
     if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then
         device logcat -d -s ImeTracker WindowManager XRDeskChecks XRDesk > "$OUT/input-logcat.txt" || true
-    elif [[ "$BROWSER_ONLY" == true ]]; then
+    elif [[ "$BROWSER_ONLY" == true || "$FIXED_SBS_ONLY" == true ]]; then
         device logcat -d -s XRDeskWebXR:I > "$OUT/webxr-page.log" || true
     fi
 }
@@ -123,7 +126,7 @@ trap cleanup_emulator_tests EXIT
 if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then
     device shell am force-stop com.xrdesk
     device logcat -c
-elif [[ "$BROWSER_ONLY" == true ]]; then
+elif [[ "$BROWSER_ONLY" == true || "$FIXED_SBS_ONLY" == true ]]; then
     device shell am force-stop com.xrdesk.browser
     device shell am force-stop com.xrdesk
     device emu multidisplay del 1
@@ -134,6 +137,7 @@ fi
 add_secondary
 # The AVD has no glasses USB controller. Resize its actual secondary display in
 # response to browser requests so Runtime and WebView observe a real size change.
+if [[ "$FIXED_SBS_ONLY" != true ]]; then
 exec {mode_feed}< <("$ADB" -s "$SERIAL" logcat -T 1 -v raw -s XRDeskWebXR:I)
 mode_reader=$!
 while IFS= read -r record; do
@@ -149,6 +153,7 @@ while IFS= read -r record; do
 done <&"$mode_feed" &
 mode_worker=$!
 exec {mode_feed}<&-
+fi
 
 browser_feature_args=()
 if [[ -n "${XRDESK_BROWSER_FEATURE:-}" ]]; then
@@ -161,6 +166,7 @@ run_checks() {
         -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
         -e imuChecks "${XRDESK_IMU_CHECKS:-false}" \
         -e browserOnly "$BROWSER_ONLY" \
+        -e fixedSbs "$FIXED_SBS_ONLY" \
         -e backHelperOnly "${XRDESK_BACK_HELPER_ONLY:-false}" \
         "$@" com.xrdesk.checks/com.xrdesk.WorkspaceChecks
 }
@@ -190,8 +196,20 @@ run_checks() {
         line="${line%$'\r'}"
         printf '%s\n' "$line"
         case "$line" in
+            XRDESK_FIXED_SBS_RECORD)
+                device emu screenrecord start --display 1 --size 960x270 --fps 60 --time-limit 90 \
+                    "$OUT/fixed-sbs-switches.webm" | tr -d '\r' | grep -qx OK
+                device shell 'echo ok > /data/local/tmp/xrdesk-fixed-sbs-recording'
+                ;;
+            XRDESK_FIXED_SBS_STOP_RECORD)
+                device emu screenrecord stop | tr -d '\r' | grep -qx OK
+                device shell 'echo stopped > /data/local/tmp/xrdesk-fixed-sbs-recording'
+                ;;
             XRDESK_BACK_HELPER_START)
                 bash "$PROJECT/apps/xr-desk/back-helper.sh" -s "$SERIAL"
+                ;;
+            XRDESK_BACK_HELPER_STOP)
+                bash "$PROJECT/apps/xr-desk/back-helper.sh" --stop -s "$SERIAL"
                 ;;
             XRDESK_SETTINGS_CAPTURE|XRDESK_BINDINGS_CAPTURE|XRDESK_GYRO_CAPTURE)
                 capture="$OUT/settings-screen.png"
@@ -246,25 +264,20 @@ fi
 
 
 if [[ "${XRDESK_BACK_HELPER_ONLY:-false}" == true ]]; then
-    helper_pid="$(device shell pidof xrdesk-back | tr -d '\r')"
-    test -n "$helper_pid"
+    device shell am start -W --display 0 -n com.xrdesk/.MainActivity
+    bash "$PROJECT/apps/xr-desk/back-helper.sh" -s "$SERIAL"
     device shell am force-stop com.xrdesk
-    sleep 2
-    test "$(device shell pidof xrdesk-back | tr -d '\r')" = "$helper_pid"
     if device shell pidof com.xrdesk >/dev/null; then
         echo "The Back helper restarted XR Desk while it was closed." >&2
         exit 1
     fi
-    device shell am start -W --display 0 -n com.xrdesk/.MainActivity
-    ready=false
     for attempt in {1..8}; do
-        if device shell content call --uri content://com.xrdesk.back --method status | grep -q 'ready=true'; then
-            ready=true
-            break
-        fi
-        sleep 1
+        if ! device shell pidof xrdesk-back >/dev/null; then break; fi
+        sleep 0.5
     done
-    test "$ready" = true
-    test "$(device shell pidof xrdesk-back | tr -d '\r')" = "$helper_pid"
-    echo "PASS XR Desk reconnects to the original Back helper after reopening"
+    if device shell pidof xrdesk-back >/dev/null; then
+        echo "The Back helper survived a force stop of XR Desk." >&2
+        exit 1
+    fi
+    echo "PASS the Back helper exits when XR Desk is force-stopped"
 fi

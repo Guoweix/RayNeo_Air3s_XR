@@ -5,7 +5,6 @@ import android.content.pm.ProviderInfo;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.Process;
@@ -23,12 +22,9 @@ public final class ShellBackServer extends Binder {
     private final Object displays;
     private final Method getDisplay;
     private final int clientUid;
-    private final String apkPath;
-    private final Handler handler = new Handler(Looper.getMainLooper());
 
-    private ShellBackServer(int clientUid, String apkPath) throws ReflectiveOperationException {
+    private ShellBackServer(int clientUid) throws ReflectiveOperationException {
         this.clientUid = clientUid;
-        this.apkPath = apkPath;
         Class<?> manager = Class.forName("android.hardware.display.DisplayManagerGlobal");
         displays = manager.getMethod("getInstance").invoke(null);
         getDisplay = manager.getMethod("getRealDisplay", int.class);
@@ -40,15 +36,14 @@ public final class ShellBackServer extends Binder {
         }
         Looper.prepareMainLooper();
         try {
-            register(null);
-            Looper.loop();
+            if (register()) Looper.loop();
         } catch (ReflectiveOperationException | RemoteException | RuntimeException e) {
             Log.e(TAG, "Back helper startup failed", e);
             System.exit(1);
         }
     }
 
-    private static void register(ShellBackServer existing)
+    private static boolean register()
             throws ReflectiveOperationException, RemoteException {
         String authority = BackInputBridge.AUTHORITY;
         Class<?> manager = Class.forName("android.app.IActivityManager");
@@ -64,65 +59,40 @@ public final class ShellBackServer extends Binder {
             Object provider = holder.getClass().getField("provider").get(holder);
             AttributionSource shell = new AttributionSource.Builder(Process.myUid())
                     .setPackageName("com.android.shell").build();
-            ShellBackServer server = existing == null
-                    ? new ShellBackServer(info.applicationInfo.uid, info.applicationInfo.sourceDir) : existing;
-            if (server.clientUid != info.applicationInfo.uid
-                    || !server.apkPath.equals(info.applicationInfo.sourceDir)) {
-                Log.i(TAG, "XR Desk was updated; restart the Back helper");
-                System.exit(0);
-            }
+            ShellBackServer server = new ShellBackServer(info.applicationInfo.uid);
+            ShellDisplayAssistant displayAssistant = new ShellDisplayAssistant(info.applicationInfo.uid);
+            Method providerCall = Class.forName("android.content.IContentProvider")
+                    .getMethod("call", AttributionSource.class, String.class, String.class, String.class, Bundle.class);
+            Bundle peers = (Bundle) providerCall.invoke(provider, shell, authority, BackInputBridge.BROWSER_UID, null, null);
+            if (peers != null) displayAssistant.setBrowserUid(peers.getInt(BackInputBridge.BROWSER_UID, -1));
             Bundle request = new Bundle();
             request.putBinder(BackInputBridge.HELPER, server);
-            Bundle result = (Bundle) Class.forName("android.content.IContentProvider")
-                    .getMethod("call", AttributionSource.class, String.class, String.class, String.class, Bundle.class)
-                    .invoke(provider, shell, authority, "register", null, request);
+            request.putBinder(BackInputBridge.DISPLAY_ASSISTANT, displayAssistant);
+            request.putBoolean(BackInputBridge.STOPS_WITH_SESSION, true);
+            Bundle result = (Bundle) providerCall.invoke(provider, shell, authority, "register", null, request);
             IBinder lifetime = result == null ? null : result.getBinder(BackInputBridge.CLIENT);
-            if (lifetime == null) throw new IllegalStateException("XR Desk did not register the Back helper");
-            lifetime.linkToDeath(new IBinder.DeathRecipient() {
-                @Override
-                public void binderDied() {
-                    server.scheduleReconnect();
-                }
-            }, 0);
+            if (lifetime == null) return false;
+            lifetime.linkToDeath(() -> System.exit(0), 0);
             Log.i(TAG, "Back helper ready");
+            return true;
         } finally {
             manager.getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class)
                     .invoke(activity, authority, token, user);
         }
     }
 
-    private void scheduleReconnect() {
-        // Do not restart XR Desk from the helper. Wait for Android to run it again.
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Class<?> manager = Class.forName("android.app.IActivityManager");
-                    Class<?> activityManager = Class.forName("android.app.ActivityManager");
-                    Object activity = activityManager.getMethod("getService").invoke(null);
-                    int absent = activityManager.getField("PROCESS_STATE_NONEXISTENT").getInt(null);
-                    int state = (int) manager.getMethod("getUidProcessState", int.class, String.class)
-                            .invoke(activity, clientUid, "com.android.shell");
-                    if (state < absent) {
-                        register(ShellBackServer.this);
-                        return;
-                    }
-                } catch (NoSuchMethodException | NoSuchFieldException e) {
-                    Log.w(TAG, "Automatic Back helper reconnection unavailable", e);
-                    System.exit(1);
-                } catch (ReflectiveOperationException | RemoteException | RuntimeException e) {
-                    Log.d(TAG, "Waiting to reconnect to XR Desk", e);
-                }
-                scheduleReconnect();
-            }
-        }, 1800);
-    }
-
     @Override
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-        if (code != BackInputBridge.SEND_BACK) return super.onTransact(code, data, reply, flags);
+        if (code != BackInputBridge.SEND_BACK && code != BackInputBridge.STOP) {
+            return super.onTransact(code, data, reply, flags);
+        }
         if (Binder.getCallingUid() != clientUid) throw new SecurityException("Unexpected Back caller");
         data.enforceInterface(BackInputBridge.DESCRIPTOR);
+        if (code == BackInputBridge.STOP) {
+            if (data.dataAvail() != 0) throw new IllegalArgumentException("Unexpected Stop arguments");
+            System.exit(0);
+            return true;
+        }
         int displayId = data.readInt();
         if (data.dataAvail() != 0) throw new IllegalArgumentException("Unexpected Back arguments");
         boolean sent = displayId > Display.DEFAULT_DISPLAY && sendBack(displayId);

@@ -40,6 +40,7 @@ final class RuntimeClient {
     private final List<Connection> peers = new ArrayList<>();
     private final boolean immersive;
     private final boolean composited;
+    private final IDisplayAssistant displayAssistant;
     private boolean requestedStereo;
     private final Listener listener;
     private final Runnable poll = this::poll;
@@ -58,18 +59,20 @@ final class RuntimeClient {
     private final InputSettings settings;
 
     RuntimeClient(Context context, boolean immersive, boolean stereo, Listener listener) {
-        this(context, immersive, stereo, false, listener);
+        this(context, immersive, stereo, false, null, listener);
     }
 
-    static RuntimeClient forCompositor(Context context, Listener listener) {
-        return new RuntimeClient(context, true, false, true, listener);
+    static RuntimeClient forCompositor(Context context, boolean stereo,
+            IDisplayAssistant displayAssistant, Listener listener) {
+        return new RuntimeClient(context, true, stereo, true, displayAssistant, listener);
     }
 
     private RuntimeClient(Context context, boolean immersive, boolean stereo,
-            boolean composited, Listener listener) {
+            boolean composited, IDisplayAssistant displayAssistant, Listener listener) {
         this.context = context.getApplicationContext();
         this.immersive = immersive;
         this.composited = composited;
+        this.displayAssistant = displayAssistant;
         requestedStereo = stereo;
         settings = new InputSettings(context);
         this.listener = listener;
@@ -156,7 +159,7 @@ final class RuntimeClient {
                             && host.setStereo(token, requestedStereo)) {
                         state = host.target(token);
                     }
-                } else if (!(composited ? host.requestCompositedSession(token)
+                } else if (!(composited ? host.requestCompositedSession(token, requestedStereo, displayAssistant)
                         : host.requestSession(token, immersive, requestedStereo, originalMode))
                         && now - waitingSince > 30_000) {
                     fail("眼镜正在使用中");
@@ -252,6 +255,11 @@ final class RuntimeClient {
     boolean presentCompositedSession(boolean stereo) {
         try { return composited && host != null && host.presentCompositedSession(token, stereo); }
         catch (RemoteException dead) { return false; }
+    }
+
+    void freezeCompositedSession(boolean frozen) {
+        try { if (composited && host != null) host.freezeCompositedSession(token, frozen); }
+        catch (RemoteException dead) {}
     }
 
     void recenter() {

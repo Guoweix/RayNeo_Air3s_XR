@@ -9,13 +9,18 @@ import android.content.Intent;
 import android.graphics.Point;
 import android.graphics.PointF;
 import android.graphics.Rect;
+import android.graphics.Bitmap;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.SurfaceView;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
@@ -50,6 +55,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private String gyroPhase;
     private boolean imuChecks;
     private boolean inputOnly;
+    private boolean fixedSbs;
     private int originalImePolicy = -1;
     private float pointerX;
     private float pointerY;
@@ -61,6 +67,7 @@ public final class WorkspaceChecks extends Instrumentation {
         backHelperOnly = args != null && "true".equals(args.getString("backHelperOnly"));
         imuChecks = args != null && "true".equals(args.getString("imuChecks"));
         inputOnly = args != null && "true".equals(args.getString("inputOnly"));
+        fixedSbs = args != null && "true".equals(args.getString("fixedSbs"));
         browserDefaults = args != null && "true".equals(args.getString("browserDefaults"));
         bookmarkPhase = args == null ? "" : args.getString("bookmarkPhase", "");
         browserFeature = args == null ? "" : args.getString("browserFeature", "");
@@ -81,9 +88,7 @@ public final class WorkspaceChecks extends Instrumentation {
             info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             automation.setServiceInfo(info);
             session = onMain(() -> WorkspaceSession.get(getTargetContext()));
-            startActivitySync(new Intent(Intent.ACTION_MAIN)
-                    .setClassName("com.xrdesk", "com.xrdesk.MainActivity")
-                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openDeskControls(fixedSbs);
             String enabled = shell("settings get secure enabled_accessibility_services").trim();
             ArrayList<String> services = new ArrayList<>(Arrays.asList(enabled.split(":")));
             services.remove("com.xrdesk/.XrInputService");
@@ -94,11 +99,19 @@ public final class WorkspaceChecks extends Instrumentation {
             shell("settings put secure enabled_accessibility_services " + String.join(":", services));
             shell("settings put secure accessibility_enabled 1");
             await("accessibility service", () -> XrInputService.get() != null);
-            glasses = secondaryDisplay();
-            require(glasses > 0, "No simulated secondary display found");
+            int outputDisplay = secondaryDisplay();
+            glasses = outputDisplay;
+            require(outputDisplay > 0, "No simulated secondary display found");
             if (inputOnly || browserOnly) setTestImePolicy();
+            if (fixedSbs) startShellHelper();
             shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
             await("drawer on secondary display", this::drawerVisible);
+            if (fixedSbs) {
+                checkPhoneSettings();
+                checkFixedSbs(outputDisplay);
+                finish(Activity.RESULT_OK, bundle("\nXR Desk emulator checks passed.\n"));
+                return;
+            }
             if (!gyroPhase.isEmpty()) {
                 checkPhoneGyro();
                 finish(Activity.RESULT_OK, bundle("\nXR Desk emulator checks passed.\n"));
@@ -265,6 +278,179 @@ public final class WorkspaceChecks extends Instrumentation {
             result.putString("stream", "\n" + android.util.Log.getStackTraceString(failure));
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private void openDeskControls(boolean fixed) {
+        startActivitySync(new Intent(Intent.ACTION_MAIN)
+                .setClassName("com.xrdesk", "com.xrdesk.MainActivity")
+                .putExtra(CompositedDisplay.EXTRA_FIXED_SBS, fixed)
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    private void checkFixedSbs(int outputDisplay) throws Exception {
+        glasses = compositorInput("mono");
+        require(glasses > 0, "Desk virtual display missing");
+        await("shell created the Desk display", () -> shell("logcat -d -s XRDeskDisplay:I")
+                .contains("shell created display=" + glasses + " width=1920"));
+        awaitNode(glasses, "应用");
+        await("first frame on the physical output", () ->
+                shell("logcat -d -s XrRuntime:I").contains("compositor frame selected stereo=false"));
+        SystemClock.sleep(1500);
+        shell("rm -f /data/local/tmp/xrdesk-fixed-sbs-recording");
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_FIXED_SBS_RECORD\n"));
+        await("physical output recording started", () ->
+                "ok".equals(shell("cat /data/local/tmp/xrdesk-fixed-sbs-recording").trim()));
+        SbsFrameProbe probe = onMain(() -> {
+            SurfaceView view = XrRuntimeService.outputHost().outputView();
+            require(view != null, "The physical SBS SurfaceView is missing");
+            SbsFrameProbe capture = new SbsFrameProbe(view);
+            capture.sample();
+            return capture;
+        });
+        SystemClock.sleep(300);
+        launchFromGrid("XR Alpha");
+        click(glasses, "Enter detail");
+        await("ordinary app handled touch", 18_000, () -> findNode(glasses, "Detail XR Alpha") != null);
+        require(taskOnDisplay(activeTask("alpha"), glasses), "Ordinary app escaped its mono virtual display");
+        tapPhoneControl("打开桌面");
+        await("Desk restored after ordinary app", this::drawerVisible);
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + BUNDLED_HOME);
+        await("browser virtual display", () -> compositorInput("SBS") > 0);
+        int browserDisplay = compositorInput("SBS");
+        await("shell created the browser display", () -> shell("logcat -d -s XRDeskDisplay:I")
+                .contains("shell created display=" + browserDisplay + " width=3840"));
+        awaitNode(browserDisplay, "XR Desk WebXR test");
+        await("ordinary browser frame copied to both eyes", () ->
+                shell("logcat -d -s XrRuntime:I").contains("compositor frame selected stereo=true")
+                        && onMain(() -> probe.eyesMatch));
+        passed("normal browsing uses matching left and right eye images");
+        tapOnDisplay(browserDisplay, "Enter VR");
+        awaitNode(browserDisplay, "Exit VR");
+        await("WebXR drew a stereo frame", () ->
+                shell("logcat -d -s XRDeskWebXR:I").contains("PASS no IMU: initial pose stayed fixed"));
+        AccessibilityNodeInfo exit = findNode(browserDisplay, "Exit VR");
+        require(exit != null && exit.performAction(AccessibilityNodeInfo.ACTION_CLICK),
+                "Cannot activate the WebXR exit button");
+        await("WebXR exited and restored the page", 20_000,
+                () -> findNode(browserDisplay, "PASS session ended; Web page restored") != null);
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk.browser --es cmd desk");
+        await("browser returned to Desk", () -> compositorInput("SBS") < 0 && drawerVisible());
+        await("Desk frame selected again", () ->
+                shell("logcat -d -s XrRuntime:I").lines()
+                        .filter(line -> line.contains("compositor frame selected stereo=false")).count() >= 2);
+        require(outputDisplay == secondaryDisplay(), "The physical display was replaced during the handoff");
+        Display display = getTargetContext().getSystemService(DisplayManager.class).getDisplay(outputDisplay);
+        require(display != null && display.getMode().getPhysicalWidth() == 3840
+                && display.getMode().getPhysicalHeight() == 1080, "The physical output did not stay in SBS");
+        require(shell("logcat -d -s XrRuntime:I").lines()
+                .filter(line -> line.contains("compositor output display=")).count() == 1,
+                "The physical compositor was recreated during a content switch");
+        SystemClock.sleep(300);
+        onMain(() -> {
+            probe.stop();
+            require(probe.samples >= 30, "Too few PixelCopy samples of the SBS output");
+            require(probe.black == 0, "Black eye frames in Runtime output: " + probe.black);
+            passed("PixelCopy checked both eyes of " + probe.samples + " Runtime output frames, with 0 black");
+            return null;
+        });
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_FIXED_SBS_STOP_RECORD\n"));
+        await("physical output recording stopped", () ->
+                "stopped".equals(shell("cat /data/local/tmp/xrdesk-fixed-sbs-recording").trim()));
+        passed("Desk, Android app, browser and WebXR used one physical SBS output");
+
+        shell("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
+                + "-n com.xrdesk.browser/com.xrdesk.BrowserControlsActivity --es url " + BUNDLED_HOME);
+        await("home icon reuses the active fixed SBS session", () -> compositorInput("SBS") > 0);
+        awaitNode(compositorInput("SBS"), "XR Desk WebXR test");
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk.browser --es cmd desk");
+        await("Desk after launching Browser from home", () -> compositorInput("SBS") < 0 && drawerVisible());
+        passed("the standalone Browser launcher joined Desk's active SBS session");
+
+        onMain(() -> {
+            session.controls.finishAndRemoveTask();
+            return null;
+        });
+        await("Desk closure releases the display and assistant", () ->
+                compositorInput("mono") < 0 && shell("pidof xrdesk-back").trim().isEmpty());
+        passed("closing Desk released the virtual display and stopped the shared ADB assistant");
+
+        openDeskControls(true);
+        startShellHelper();
+        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
+        await("Desk can recreate the virtual display", () -> compositorInput("mono") > 0 && drawerVisible());
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_BACK_HELPER_STOP\n"));
+        await("Desk falls back when the assistant exits", () -> compositorInput("mono") < 0
+                && onMain(() -> session.controls != null && !session.controls.usesFixedSbs()) && drawerVisible());
+        awaitNode(outputDisplay, "应用");
+        passed("Desk returned to the physical display after the assistant exited");
+    }
+
+    private static final class SbsFrameProbe {
+        private static final int EYE_WIDTH = 80;
+        private static final int HEIGHT = 46;
+        private static final int WIDTH = EYE_WIDTH * 2;
+        private final SurfaceView view;
+        private final Handler handler = new Handler(Looper.getMainLooper());
+        private final Bitmap frame = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+        private final int[] pixels = new int[WIDTH * HEIGHT];
+        private final Runnable next = this::sample;
+        private boolean running = true;
+        private boolean copying;
+        int samples, black;
+        boolean eyesMatch;
+
+        SbsFrameProbe(SurfaceView view) {
+            this.view = view;
+        }
+
+        void sample() {
+            copying = true;
+            PixelCopy.request(view, frame, result -> {
+                copying = false;
+                if (!running) {
+                    frame.recycle();
+                    return;
+                }
+                if (result == PixelCopy.SUCCESS) {
+                    samples++;
+                    frame.getPixels(pixels, 0, WIDTH, 0, 0, WIDTH, HEIGHT);
+                    int mismatched = 0;
+                    int left = 0, right = 0;
+                    for (int i = 0; i < pixels.length; i++) {
+                        if (i % WIDTH < EYE_WIDTH && pixels[i] != pixels[i + EYE_WIDTH]) mismatched++;
+                        int pixel = pixels[i];
+                        int luma = (54 * ((pixel >> 16) & 255) + 183 * ((pixel >> 8) & 255)
+                                + 19 * (pixel & 255)) >> 8;
+                        if (luma <= 12) continue;
+                        if (i % WIDTH < EYE_WIDTH) left++;
+                        else right++;
+                    }
+                    if (left < 4) black++;
+                    if (right < 4) black++;
+                    eyesMatch = mismatched == 0 && left >= 4;
+                }
+                handler.postDelayed(next, 45);
+            }, handler);
+        }
+
+        void stop() {
+            running = false;
+            handler.removeCallbacks(next);
+            if (!copying) frame.recycle();
+        }
+    }
+
+    private int compositorInput(String layout) {
+        String name = CompositedDisplay.name("SBS".equals(layout));
+        for (Display display : getTargetContext().getSystemService(DisplayManager.class).getDisplays()) {
+            if (name.equals(display.getName())) return display.getDisplayId();
+        }
+        return Display.INVALID_DISPLAY;
+    }
+
+    private void tapOnDisplay(int display, String label) throws Exception {
+        Rect bounds = awaitNode(display, label);
+        shell("input -d " + display + " tap " + bounds.centerX() + " " + bounds.centerY());
     }
 
     private void restoreImePolicy() {
@@ -496,7 +682,7 @@ public final class WorkspaceChecks extends Instrumentation {
         awaitNode(0, "XR 触控板");
         tapPhoneControl("设置");
         awaitNode(0, "XR Desk 设置");
-        awaitNode(0, "副屏返回助手");
+        scrollToSetting("副屏返回助手");
         require(findNode(0, "XR 触控板") == null, "Desk touchpad was exposed behind settings");
         tapPhoneControl("返回触控板");
         awaitNode(0, "XR 触控板");
@@ -1321,18 +1507,29 @@ public final class WorkspaceChecks extends Instrumentation {
         require(findNode(0, "副屏返回助手") == null, "Return settings leaked onto the touchpad page");
         tapPhoneControl("设置");
         awaitNode(0, "XR Desk 设置");
+        awaitNode(0, "系统设置授权");
         awaitNode(0, "XR Desk Input 已启用");
-        awaitNode(0, "三指手势");
-        awaitNode(0, "副屏返回助手");
-        require(findNode(0, "XR 触控板") == null, "Touchpad exposed while settings are open");
+        awaitNode(0, "配对通知设置");
         shell("rm -f /data/local/tmp/xrdesk-settings-captured");
         sendStatus(Activity.RESULT_OK, bundle("XRDESK_SETTINGS_CAPTURE\n"));
         await("settings screenshot", () ->
                 "ok".equals(shell("cat /data/local/tmp/xrdesk-settings-captured").trim()));
+        tapPhoneControl("无障碍说明");
+        awaitNode(0, "关闭");
+        tapPhoneControl("关闭");
+        scrollToSetting("无线 ADB");
+        scrollToSetting("副屏返回助手");
+        scrollToSetting("固定 SBS说明");
+        tapPhoneControl("固定 SBS说明");
+        awaitNode(0, "固定 SBS");
+        tapPhoneControl("关闭");
+        scrollToSetting("三指手势");
+        require(findNode(0, "XR 触控板") == null, "Touchpad exposed while settings are open");
 
         tapPhoneControl("返回触控板");
         awaitNode(0, "XR 触控板");
         tapPhoneControl("设置");
+        scrollToSetting("打开无障碍设置");
         tapPhoneControl("打开无障碍设置");
         await("Android accessibility settings on the phone", () ->
                 shell("dumpsys window displays").lines().anyMatch(line -> line.contains("mCurrentFocus=Window{")
@@ -1581,10 +1778,15 @@ public final class WorkspaceChecks extends Instrumentation {
         send(MotionEvent.ACTION_UP, 1, 0, 0);
     }
 
+    private void startShellHelper() throws Exception {
+        if (!onMain(BackInputBridge::isReady)) {
+            sendStatus(Activity.RESULT_OK, bundle("XRDESK_BACK_HELPER_START\n"));
+        }
+        await("ADB shell helper registration", () -> onMain(BackInputBridge::displayAssistant) != null);
+    }
+
     private void checkBackHelper() throws Exception {
-        require(!onMain(BackInputBridge::isReady), "Back helper was already registered");
-        sendStatus(Activity.RESULT_OK, bundle("XRDESK_BACK_HELPER_START\n"));
-        await("ADB shell Back helper registration", () -> onMain(BackInputBridge::isReady));
+        startShellHelper();
         launchFromGrid("XR Alpha");
         click(glasses, "Enter detail");
         awaitNode(glasses, "Detail XR Alpha");
@@ -1597,6 +1799,14 @@ public final class WorkspaceChecks extends Instrumentation {
                 findNode(glasses, "Home XR Alpha") != null && findNode(glasses, "Detail XR Alpha") == null);
         require(findNode(0, "XR 触控板") != null, "Back displaced the phone touchpad");
         passed("two-finger Back routed through the shell helper to the glasses");
+
+        onMain(() -> {
+            session.controls.finishAndRemoveTask();
+            return null;
+        });
+        await("Back helper exits when XR Desk is closed", () -> shell("pidof xrdesk-back").trim().isEmpty());
+        require(onMain(() -> XrInputService.get() != null), "The app process did not survive the activity close");
+        passed("closing the XR Desk task stops its Back helper");
     }
 
     private void checkInteractiveWorkspaces() throws Exception {

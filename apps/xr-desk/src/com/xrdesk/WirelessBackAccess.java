@@ -10,9 +10,12 @@ import java.net.Socket;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.util.Scanner;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.IntPredicate;
 
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
@@ -23,6 +26,7 @@ final class WirelessBackAccess {
     private static final String PAIR_SERVICE = "_adb-tls-pairing._tcp.";
     private static final String CONNECT_SERVICE = "_adb-tls-connect._tcp.";
     static final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private static final ExecutorService helperConnection = Executors.newSingleThreadExecutor();
 
     static boolean isPaired(Context context) {
         return context.getSharedPreferences("wireless_back", Context.MODE_PRIVATE)
@@ -43,6 +47,24 @@ final class WirelessBackAccess {
 
     static void start(Context context, int manualPort) throws Exception {
         if (BackInputBridge.isReady()) return;
+        Future<Void> startup = helperConnection.submit(() -> {
+            connectBackHelper(context, manualPort);
+            return null;
+        });
+        try {
+            startup.get(40, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            throw new IOException("Timed out starting Back helper over local ADB", timeout);
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw failed;
+        } finally {
+            startup.cancel(true);
+        }
+    }
+
+    private static void connectBackHelper(Context context, int manualPort) throws Exception {
         int port = manualPort > 0 ? manualPort : LocalAdbDiscovery.find(context, CONNECT_SERVICE,
                 new IntPredicate() {
                     @Override public boolean test(int port) { return isListening(port); }
@@ -58,11 +80,16 @@ final class WirelessBackAccess {
             try (AdbStream stream = client.openStream("shell:" + command);
                  Scanner output = new Scanner(stream.openInputStream(), "UTF-8")) {
                 while (output.hasNextLine()) {
-                    if ("XR_BACK_READY".equals(output.nextLine().trim()) && BackInputBridge.isReady()) return;
+                    String line = output.nextLine().trim();
+                    if ("XR_BACK_READY".equals(line) && BackInputBridge.isReady()) return;
+                    if ("XR_BACK_CLOSED".equals(line)) throw new IOException("XR Desk is closed");
+                    if ("XR_BACK_BUSY".equals(line)) throw new IOException("Another Back helper startup is still running");
+                    if ("XR_BACK_FAILED".equals(line)) throw new IOException("Back helper did not register");
                 }
+                if (output.ioException() != null) throw output.ioException();
             }
         }
-        throw new IOException("Back helper did not register");
+        throw new IOException("ADB shell closed before the Back helper registered");
     }
 
     private static boolean isListening(int port) {

@@ -97,6 +97,9 @@ public final class BrowserActivity extends Activity {
     private WebView presentationView;
     private JavaScriptReplyProxy presentationReply;
     private boolean waitingForStereo;
+    private boolean immersiveOutput;
+    private StereoBrowserLayout browserLayout;
+    private LinearLayout browserContent;
     private final Runnable completePresentation = this::completePresentation;
     private FrameLayout externalOverlay;
     private String externalRuntimeSource;
@@ -111,9 +114,7 @@ public final class BrowserActivity extends Activity {
         boolean restoringHistory;
         WebView web;
         WebView external;
-        View externalContainer;
         WebView active;
-        StereoWebViewLayout stereoPage;
         boolean destroyed;
         int bundledZoom = 100;
         float externalBaseScale;
@@ -168,7 +169,10 @@ public final class BrowserActivity extends Activity {
         addFindBar(root);
         contents = new FrameLayout(this);
         root.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
+        browserContent = root;
+        browserLayout = new StereoBrowserLayout(this, root);
+        browserLayout.setMirroring(stereo);
+        setContentView(browserLayout);
         root.setOnApplyWindowInsetsListener(new android.view.View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(android.view.View view, WindowInsets insets) {
@@ -181,7 +185,7 @@ public final class BrowserActivity extends Activity {
                 return insets;
             }
         });
-        getWindow().getDecorView().getOverlay().add(pointer);
+        root.getOverlay().add(pointer);
         getWindow().getDecorView().post(() -> aimPointer(0, 0));
         String initialUrl = controls.takeInitialAddress();
         Bundle parkedPage = controls.takeParkedPage();
@@ -1025,9 +1029,9 @@ public final class BrowserActivity extends Activity {
         if (previous == tab.web) tab.web.evaluateJavascript("window.xrDeskEndSession?.()", null);
         if (previous != destination) {
             previous.onPause();
-            (previous == tab.web ? tab.web : tab.externalContainer).setVisibility(View.GONE);
+            previous.setVisibility(View.GONE);
             tab.active = destination;
-            (tab.active == tab.web ? tab.web : tab.externalContainer).setVisibility(View.VISIBLE);
+            tab.active.setVisibility(View.VISIBLE);
             if (resumed) tab.active.onResume();
         }
 
@@ -1102,10 +1106,7 @@ public final class BrowserActivity extends Activity {
                 return true;
             }
         });
-        owner.stereoPage = new StereoWebViewLayout(this, owner.external);
-        owner.stereoPage.setImmersive(!stereo);
-        owner.externalContainer = owner.stereoPage;
-        owner.page.addView(owner.externalContainer, new FrameLayout.LayoutParams(-1, -1));
+        owner.page.addView(owner.external, new FrameLayout.LayoutParams(-1, -1));
         return owner.external;
     }
 
@@ -1159,9 +1160,7 @@ public final class BrowserActivity extends Activity {
 
     void displayModeChanged(boolean stereo) {
         this.stereo = stereo;
-        for (BrowserTab item : tabs) {
-            if (item.stereoPage != null) item.stereoPage.setImmersive(!stereo || externalImmersive);
-        }
+        browserLayout.setMirroring(stereo && !immersiveOutput);
         View decor = getWindow().getDecorView();
         decor.requestLayout();
         pointer.invalidateSelf();
@@ -1190,9 +1189,18 @@ public final class BrowserActivity extends Activity {
             ui.postDelayed(completePresentation, 32);
             return;
         }
+        if (!immersiveOutput) {
+            immersiveOutput = true;
+            browserLayout.setMirroring(false);
+            pointer.invalidateSelf();
+            if (presentationView == tab.external) enterExternalImmersive(tab);
+            else setBrowserChromeVisible(false);
+        }
+        if (!browserLayout.isFullWidth()) {
+            ui.postDelayed(completePresentation, 32);
+            return;
+        }
         waitingForStereo = false;
-        if (presentationView == tab.external) enterExternalImmersive(tab);
-        else setBrowserChromeVisible(false);
         presentationReply.postMessage("ready");
     }
 
@@ -1209,6 +1217,9 @@ public final class BrowserActivity extends Activity {
         ui.removeCallbacks(completePresentation);
         if (externalImmersive) exitExternalImmersive();
         else setBrowserChromeVisible(true);
+        immersiveOutput = false;
+        browserLayout.setMirroring(stereo);
+        pointer.invalidateSelf();
         controls.requestStereo(false);
     }
 
@@ -1228,7 +1239,6 @@ public final class BrowserActivity extends Activity {
         closeLinkMenu();
         closeFind();
         closeHistoryPanel();
-        if (owner.stereoPage != null) owner.stereoPage.setImmersive(true);
         setBrowserChromeVisible(false);
         invalidatePhoneInput();
         showExternalOverlay();
@@ -1237,14 +1247,10 @@ public final class BrowserActivity extends Activity {
 
     private void exitExternalImmersive() {
         if (!externalImmersive) return;
-        BrowserTab owner = immersiveTab;
         externalImmersive = false;
         immersiveTab = null;
         hideExternalOverlay();
         setBrowserChromeVisible(true);
-        if (owner != null && !owner.destroyed && owner.stereoPage != null) {
-            owner.stereoPage.setImmersive(!stereo);
-        }
         Log.i(TAG, "External XR session ended");
     }
 
@@ -1622,11 +1628,14 @@ public final class BrowserActivity extends Activity {
     private long scrollStart;
     private long editorGeneration;
     private final Paint pointerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int[] pointerOrigin = new int[2];
     private final android.graphics.drawable.Drawable pointer = new android.graphics.drawable.Drawable() {
         @Override public void draw(Canvas canvas) {
-            float converge = stereo ? UI_CONVERGENCE / 2f : 0;
-            drawPointer(canvas, pointerX + converge, pointerY,
-                    stereo ? eyeWidth() - UI_CONVERGENCE : 0);
+            browserContent.getLocationInWindow(pointerOrigin);
+            boolean stereoPointer = stereo && immersiveOutput;
+            float converge = stereoPointer ? UI_CONVERGENCE / 2f : 0;
+            drawPointer(canvas, pointerX - pointerOrigin[0] + converge, pointerY - pointerOrigin[1],
+                    stereoPointer ? eyeWidth() - UI_CONVERGENCE : 0);
         }
 
         @Override public void setAlpha(int alpha) { pointerPaint.setAlpha(alpha); }
@@ -1972,6 +1981,7 @@ public final class BrowserActivity extends Activity {
         ui.post(mediaPoll);
         tab.active.onResume();
         schedulePresentation();
+        if (controls != null) controls.showCompositedBrowser(this);
     }
 
     @Override

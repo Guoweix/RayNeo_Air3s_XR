@@ -33,6 +33,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final InputActions actions = new InputActions();
     private RuntimeClient runtime;
+    private boolean fixedSbs;
     private BrowserActivity browser;
     private PhoneControlPanel panel;
     private LinearLayout media, settings, videoSettings;
@@ -77,6 +78,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         super.onCreate(state);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         active = this;
+        fixedSbs = useFixedSbs(getIntent());
         initialUrl = getIntent().getStringExtra("url");
         seekStep = getPreferences(MODE_PRIVATE).getInt("seek-step", 15);
         videoGesture = getPreferences(MODE_PRIVATE).getBoolean("video-gesture", false);
@@ -143,6 +145,13 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        boolean requested = useFixedSbs(intent);
+        if (fixedSbs != requested && runtime != null) {
+            if (browser != null) parkedPage = browser.saveParkedPage();
+            closeGlasses();
+            closeRuntime();
+        }
+        fixedSbs = requested;
         String url = intent.getStringExtra("url");
         if (url != null) {
             initialUrl = url;
@@ -151,15 +160,26 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         if (phoneResumed) requestDisplay();
     }
 
+    private boolean useFixedSbs(Intent intent) {
+        return intent.hasExtra(CompositedDisplay.EXTRA_FIXED_SBS)
+                ? intent.getBooleanExtra(CompositedDisplay.EXTRA_FIXED_SBS, false)
+                : CompositedDisplay.hasDeskInput(this);
+    }
+
     private void requestDisplay() {
         if (ending || runtime != null) return;
         inWorkspace = false;
         status.setText("等待眼镜外接屏");
-        logDisplayRequest();
-        runtime = new RuntimeClient(this, true, requestedStereo, this);
+        if (fixedSbs) {
+            runtime = RuntimeClient.forCompositor(this, true, null, this);
+        } else {
+            logDisplayRequest();
+            runtime = new RuntimeClient(this, true, requestedStereo, this);
+        }
     }
 
     void requestStereo(boolean stereo) {
+        if (fixedSbs) return;
         if (requestedStereo == stereo) return;
         requestedStereo = stereo;
         if (ending || inWorkspace) return;
@@ -191,6 +211,10 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     }
 
     @Override public void target(int display, boolean stereo) {
+        attachDisplay(display, stereo);
+    }
+
+    private void attachDisplay(int display, boolean stereo) {
         if (ending || inWorkspace) return;
         readyDisplay = display;
         readyStereo = stereo;
@@ -239,10 +263,21 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     @Override public void unavailable(String reason) {
         if (ending) return;
         readyDisplay = -1;
+        if (fixedSbs) {
+            if (browser != null) {
+                browser.displayModeUnavailable(reason);
+                parkedPage = browser.saveParkedPage();
+            }
+            closeGlasses();
+            closeRuntime();
+            fixedSbs = false;
+            requestedStereo = false;
+            requestDisplay();
+            return;
+        }
         boolean retryMono = requestedStereo && (phoneResumed || browser != null);
         if (browser != null) browser.displayModeUnavailable(reason);
-        if (runtime != null) runtime.close();
-        runtime = null;
+        closeRuntime();
         if (retryMono) {
             requestedStereo = false;
             requestDisplay();
@@ -265,6 +300,14 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
                 && activity.getDisplay() != null && activity.getDisplay().getDisplayId() == launchDisplay;
     }
 
+    void showCompositedBrowser(BrowserActivity activity) {
+        RuntimeClient client = runtime;
+        if (!fixedSbs || client == null) return;
+        CompositedDisplay.afterFrame(activity, () -> {
+            if (runtime == client && browserInForeground(activity)) client.presentCompositedSession(true);
+        });
+    }
+
     void browserRelaunched(BrowserActivity activity) {
         if (browser == activity && launchToken != null
                 && launchToken.equals(activity.getIntent().getStringExtra("session"))) {
@@ -283,7 +326,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         launchToken = null;
         if (phoneResumed && !inWorkspace && !ending && readyDisplay >= 0) {
             handler.post(() -> {
-                if (launchDisplay < 0) target(readyDisplay, readyStereo);
+                if (launchDisplay < 0) attachDisplay(readyDisplay, readyStereo);
             });
         }
     }
@@ -485,7 +528,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         super.onResume();
         phoneResumed = true;
         if (inWorkspace) requestDisplay();
-        if (readyDisplay >= 0) target(readyDisplay, readyStereo);
+        if (readyDisplay >= 0) attachDisplay(readyDisplay, readyStereo);
         gyro.setListening(gyroEnabled && gyro.isAvailable());
     }
 
@@ -512,11 +555,10 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
             if (!moveTaskToBack(true)) return;
         }
         inWorkspace = true;
-        android.util.Log.i("XRDeskWebXR", "Browser display inactive");
+        if (!fixedSbs) android.util.Log.i("XRDeskWebXR", "Browser display inactive");
         readyDisplay = -1;
         parkGlasses();
-        if (runtime != null) runtime.close();
-        runtime = null;
+        closeRuntime();
     }
 
     private void parkGlasses() {
@@ -525,7 +567,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         if (browser != null) {
             parkedPage = browser.saveParkedPage();
             browser.hideOriginalKeyboard();
-            browser.moveTaskToBack(true);
+            if (!fixedSbs) browser.moveTaskToBack(true);
         }
         touchpad.cancel();
         if (dismissEditor != null) dismissEditor.run();
@@ -535,12 +577,16 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
 
     private void finishSession() {
         ending = true;
-        android.util.Log.i("XRDeskWebXR", "Browser display inactive");
+        if (!fixedSbs) android.util.Log.i("XRDeskWebXR", "Browser display inactive");
         parkedPage = null;
         closeGlasses();
+        closeRuntime();
+        finish();
+    }
+
+    private void closeRuntime() {
         if (runtime != null) runtime.close();
         runtime = null;
-        finish();
     }
 
     private void closeGlasses() {
@@ -559,7 +605,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         ending = true;
         parkedPage = null;
         closeGlasses();
-        if (runtime != null) runtime.close();
+        closeRuntime();
         handler.removeCallbacksAndMessages(null);
         unregisterReceiver(commands);
         if (active == this) active = null;

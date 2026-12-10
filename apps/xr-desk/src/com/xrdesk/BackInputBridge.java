@@ -15,13 +15,19 @@ final class BackInputBridge {
     static final String AUTHORITY = "com.xrdesk.back";
     static final String DESCRIPTOR = "com.xrdesk.BackInput";
     static final int SEND_BACK = IBinder.FIRST_CALL_TRANSACTION;
+    static final int STOP = SEND_BACK + 1;
     static final String HELPER = "helper";
     static final String CLIENT = "client";
+    static final String STOPS_WITH_SESSION = "stopsWithSession";
+    static final String DISPLAY_ASSISTANT = "displayAssistant";
+    static final String BROWSER_UID = "browserUid";
 
     private static final ExecutorService input = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean inFlight = new AtomicBoolean();
     private static volatile IBinder helper;
+    private static IDisplayAssistant displayAssistant;
     private static volatile boolean enabled = true;
+    private static volatile boolean sessionOpen;
 
     static void setEnabled(boolean value) {
         enabled = value;
@@ -31,8 +37,44 @@ final class BackInputBridge {
         return enabled;
     }
 
-    static void register(IBinder binder) {
+    static synchronized void openSession() {
+        sessionOpen = true;
+    }
+
+    static boolean isSessionOpen() {
+        return sessionOpen;
+    }
+
+    static void closeSession() {
+        IBinder connected;
+        synchronized (BackInputBridge.class) {
+            sessionOpen = false;
+            connected = helper;
+            helper = null;
+            displayAssistant = null;
+        }
+        if (connected == null) return;
+
+        Parcel request = Parcel.obtain();
+        try {
+            request.writeInterfaceToken(DESCRIPTOR);
+            connected.transact(STOP, request, null, IBinder.FLAG_ONEWAY);
+        } catch (RemoteException | RuntimeException e) {
+            Log.w(XrInputService.TAG, "Could not stop Back helper", e);
+        } finally {
+            request.recycle();
+        }
+    }
+
+    static synchronized boolean register(IBinder binder, IDisplayAssistant assistant) {
+        if (!sessionOpen) return false;
+        displayAssistant = assistant;
         helper = binder;
+        return true;
+    }
+
+    static synchronized IDisplayAssistant displayAssistant() {
+        return isReady() ? displayAssistant : null;
     }
 
     static boolean isReady() {
@@ -52,7 +94,7 @@ final class BackInputBridge {
                 Parcel request = Parcel.obtain();
                 Parcel reply = Parcel.obtain();
                 try {
-                    if (!enabled) return;
+                    if (!enabled || connected != helper) return;
                     request.writeInterfaceToken(DESCRIPTOR);
                     request.writeInt(displayId);
                     if (!connected.transact(SEND_BACK, request, reply, 0)) {

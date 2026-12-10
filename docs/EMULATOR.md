@@ -36,7 +36,7 @@ adb -s emulator-5554 emu multidisplay add 1 1920 1080 160 0
 adb -s emulator-5554 shell am start -n com.xrdesk/.MainActivity
 ```
 
-通过 XR Desk 的「设置 → 无障碍 → 打开无障碍设置」开启 XR Desk Input，回到触控板后点「连接眼镜」。设置页也提供三指手势说明和副屏返回设置。在专用 AVD 上，测试脚本也可以设置无障碍服务。查看布局时，在已有的远程桌面会话中启动同一个 AVD，省去 `-no-window`。有窗模式也可以从 Emulator 的 Extended controls 管理同一个原生副屏。Android 14 的无障碍服务会跟踪这个原生副屏的窗口，因此可以验证触控注入和应用切换。模拟器命令中的 `1` 是副屏槽位，Android 逻辑显示 ID 以 `dumpsys display` 为准。
+通过 XR Desk 的「设置 → 系统设置授权 → 打开无障碍设置」开启 XR Desk Input，回到触控板后点「连接眼镜」。设置页也提供三指手势说明和副屏返回设置。在专用 AVD 上，测试脚本也可以设置无障碍服务。查看布局时，在已有的远程桌面会话中启动同一个 AVD，省去 `-no-window`。有窗模式也可以从 Emulator 的 Extended controls 管理同一个原生副屏。Android 14 的无障碍服务会跟踪这个原生副屏的窗口，因此可以验证触控注入和应用切换。模拟器命令中的 `1` 是副屏槽位，Android 逻辑显示 ID 以 `dumpsys display` 为准。
 
 ```bash
 adb -s emulator-5554 shell dumpsys display
@@ -56,20 +56,20 @@ bash tests/emulator.sh
 
 ## 副屏返回助手
 
-首次使用时，在手机端点「设置 → 副屏返回 → 返回待配对 → 打开设置」。在系统无线调试页面选择「使用配对码配对设备」，保持系统弹窗打开，点屏幕顶部的「XR Desk 配对」。用面板的小键盘输入六位码；可进一步点「配对端口」，填入系统配对窗口冒号后的端口。成功后回到 XR Desk 会自动启动副屏返回。通知栏和应用内输入是备用方式。连接发现失败时，可点「副屏返回」填写无线调试主页面所列的连接端口。
+首次使用时，在手机端点「设置 → 无线 ADB → 配对无线 ADB → 打开设置」。在系统无线调试页面选择「使用配对码配对设备」，保持系统弹窗打开，点屏幕顶部的「XR Desk 配对」。用面板的小键盘输入六位码；可进一步点「配对端口」，填入系统配对窗口冒号后的端口。成功后回到 XR Desk 会自动连接助手。通知栏和应用内输入是备用方式。连接发现失败时，可点「连接助手」，从重试窗口填写无线调试主页面所列的连接端口。
 
-从应用列表打开 XR Desk 时，副屏返回默认开启。已运行的助手会自动接回应用，助手未运行时会用已保存的配对在本机启动。关闭开关后，本次打开期间双指轻点只使用设备可用的系统导航方式。设备重启后，打开无线调试并再打开 XR Desk 即可继续使用。
+从应用列表打开 XR Desk 时，副屏返回默认开启。无线调试开启且已有配对时，XR Desk 会自动在本机启动助手。关闭 XR Desk 后助手退出，配对继续保留，下次打开无需再次输入配对码。按 Home 暂时切到后台会保留助手。关闭副屏返回开关后，本次打开期间双指轻点只使用设备可用的系统导航方式。设备重启后，打开无线调试并再打开 XR Desk 即可继续使用。
 
-助手只接受 XR Desk 发来的副屏 Back 请求。配对和启动连接限制在本机回环地址，ADB 身份用 Android Keystore 加密后保存在本地。配对码只在配对期间使用。需要手动撤销配对时，可在系统的「无线调试 → 已配对的设备」移除 XR Desk。
+助手只接受 XR Desk 发来的副屏 Back 请求。固定 SBS 的创建和释放请求来自 Desk 或同签名 VR 浏览器中的 Runtime 宿主。配对和启动连接限制在本机回环地址，ADB 身份用 Android Keystore 加密后保存在本地。配对码只在配对期间使用。需要手动撤销配对时，可在系统的「无线调试 → 已配对的设备」移除 XR Desk。
 
-也可以用电脑上的 ADB 启动或停止同一个助手，适用于调试：
+调试时，也可以先打开 XR Desk，再用电脑上的 ADB 启动或停止同一个助手：
 
 ```bash
 bash apps/xr-desk/back-helper.sh -s <设备序列号>
 bash apps/xr-desk/back-helper.sh --stop -s <设备序列号>
 ```
 
-在专用模拟器验证助手与双指手势时，运行 `XRDESK_BACK_HELPER_ONLY=true bash tests/emulator.sh`。脚本还会结束并重新打开 XR Desk，验证原助手进程能自动接回。
+在专用模拟器验证助手与双指手势时，运行 `XRDESK_BACK_HELPER_ONLY=true bash tests/emulator.sh`。脚本还会验证关闭界面和强行停止时助手都会退出。
 
 构建时会下载并校验固定版本的配对依赖。LibADB Android 使用 Apache-2.0 选项，配套加密依赖的许可证见上游项目。[LibADB Android](https://github.com/MuntashirAkon/libadb-android/blob/master/COPYING) · [SPAKE2 Java](https://github.com/MuntashirAkon/spake2-java) · [Conscrypt](https://github.com/google/conscrypt/blob/master/LICENSE) · [Bouncy Castle](https://www.bouncycastle.org/licence/)
 
@@ -143,6 +143,18 @@ adb -s emulator-5554 shell am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd
 在 Air 3s 正常显示模式下打开 XR Desk，在眼镜抽屉点击「VR 浏览器」。等眼镜恢复画面后，确认手机显示触控板，眼镜两眼显示同一网页。移动触控板光标、打开详情链接并滚动，确认两眼光标和页面位置一致。
 
 点 Enter VR 进入双目场景，点 Exit VR 回网页。这两步期间眼镜继续使用 SBS。用三指上滑或手机端「打开桌面」返回 Desk，确认眼镜恢复进入浏览器之前的模式。可通过 `adb shell dumpsys activity activities` 检查手机的 Display #0 和眼镜副屏上的前台 Activity，通过 `adb shell dumpsys display` 检查 Air 3s 的输出尺寸。
+
+## 固定 SBS
+
+`XRDESK_FIXED_SBS_ONLY=true bash tests/emulator.sh` 在专用 AVD 上运行固定 SBS 回归。测试通过主机 ADB 启动与日常使用相同的 shell 助手。助手创建受信任的虚拟显示。桌面和普通应用在 1920×1080 虚拟显示上渲染，Runtime 在 GPU 上将同一帧输出到左右眼。浏览器使用 3840×1080 虚拟显示，普通浏览将左眼整帧复制到右眼，WebXR 使用完整画布分别渲染两眼。交接时保持同一个实体模拟副屏，并保留上一张已输出的画面。
+
+回归覆盖普通应用启动与点击、Desk 与浏览器切换、WebXR 进入和退出，以及关闭 Desk 后释放虚拟显示和退出助手。实体模拟副屏录制为 `build/emulator-tests/fixed-sbs-switches.webm`。日常使用可在 XR Desk 的「设置 → 无线 ADB」中开启「固定 SBS（试验）」。重新连接眼镜时沿用副屏返回的已有配对。固定 SBS 默认关闭。
+
+使用 FFmpeg 和 Python Pillow 检查录制中左右眼是否出现黑帧。
+
+```bash
+python3 tests/fixed-sbs-frames.py build/emulator-tests/fixed-sbs-switches.webm
+```
 
 ## 在线 360° 视频基准
 

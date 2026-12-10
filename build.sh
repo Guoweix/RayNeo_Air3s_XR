@@ -68,9 +68,11 @@ echo "[2/7] aapt2 link (manifest + res -> base.apk, R.java)"
     --java "$OUT/gen" \
     "$OUT/res.zip"
 
-"$BT/aidl" -p"$SDK/platforms/android-35/framework.aidl" \
-    -I"$RUNTIME/aidl" "$RUNTIME/aidl/com/xrdesk/IXrRuntime.aidl" \
-    "$OUT/gen/com/xrdesk/IXrRuntime.java"
+for interface in IXrRuntime IDisplayAssistant; do
+    "$BT/aidl" -p"$SDK/platforms/android-35/framework.aidl" \
+        -I"$RUNTIME/aidl" "$RUNTIME/aidl/com/xrdesk/$interface.aidl" \
+        "$OUT/gen/com/xrdesk/$interface.java"
+done
 
 echo "[3/7] javac"
 find "$DESK/src" "$DRIVER" "$RUNTIME/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
@@ -117,7 +119,7 @@ mkdir -p "$BROWSER/gen" "$BROWSER/classes" "$BROWSER/dex"
     -A "$BROWSER_APP/assets" -o "$BROWSER/base.apk" "$BROWSER/res.zip"
 find "$BROWSER_APP/src" "$DRIVER" "$RUNTIME/src" -name '*.java' \
     > "$BROWSER/sources.txt"
-printf '%s\n' "$OUT/gen/com/xrdesk/IXrRuntime.java" >> "$BROWSER/sources.txt"
+find "$OUT/gen/com/xrdesk" -name 'I*.java' >> "$BROWSER/sources.txt"
 javac -source 1.8 -target 1.8 -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \
     -classpath "$OUT/deps/webkit.jar" -d "$BROWSER/classes" @"$BROWSER/sources.txt"
 mapfile -t browser_classes < <(find "$BROWSER/classes" -name '*.class')

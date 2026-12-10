@@ -66,7 +66,7 @@ final class DeskScreenshot {
                             message = "当前画面受保护，无法截屏";
                             break;
                         case AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS:
-                            message = "请先启用 XR Desk 无障碍服务";
+                            message = "无障碍服务暂时无法截屏";
                             break;
                         default:
                             message = "眼镜副屏截屏失败";
@@ -76,7 +76,7 @@ final class DeskScreenshot {
             });
         } catch (SecurityException failure) {
             Log.w(XrInputService.TAG, "Glasses screenshot permission unavailable", failure);
-            complete(service, report, "请先启用 XR Desk 无障碍服务");
+            complete(service, report, "无障碍服务暂时无法截屏");
         }
     }
 
