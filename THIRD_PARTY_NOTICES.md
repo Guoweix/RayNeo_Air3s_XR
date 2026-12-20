@@ -19,3 +19,7 @@
 分发 APK 时还需按实际打包组件的条款附上许可文本和适用的声明。包含 LGPL 组件的构建另有对应源码、替换或重新组合等要求。
 
 浏览器演示页通过网络加载 Immersive Web 的示例视频。该视频文件未打包进 APK，其使用和分发适用素材自身的条款。 [示例页](https://immersive-web.github.io/webxr-samples/stereo-video.html)
+
+## VQF
+
+HeadImuFusion 的 Java 实现改编自 [Daniel Laidig 的 VQF](https://github.com/dlaidig/vqf/tree/86ba56bdd3158b9b05f9f9fe5596866ba326438c/vqf/cpp)，采用 MIT 许可。时间步长、低通滤波器状态、静止判断与卡尔曼更新针对眼镜输入做了调整。[许可原文](apps/xr-desk/assets/VQF-LICENSE.txt) 随 Desk APK 分发。

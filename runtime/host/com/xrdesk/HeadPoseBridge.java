@@ -37,6 +37,17 @@ final class HeadPoseBridge {
         return sample != null || usb == null ? sample : usb.latest();
     }
 
+    synchronized String tracking(String operation) {
+        if (!(usb instanceof UsbImuPoseSource) || usb.latest() == null) return "等待眼镜头部追踪";
+        UsbImuPoseSource source = (UsbImuPoseSource) usb;
+        if ("recenter".equals(operation)) recenter();
+        if ("reset".equals(operation)) {
+            source.relearn = true;
+            return "重新学习磁场中";
+        }
+        return source.tracking;
+    }
+
     synchronized void logStatus() {
         String source = fake.latest() != null ? "fake" : latest() != null ? "usb" : "fallback";
         android.util.Log.i("XRDeskImu", "source=" + source + " pose=" + read());

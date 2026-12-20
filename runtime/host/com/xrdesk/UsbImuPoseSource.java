@@ -23,6 +23,8 @@ final class UsbImuPoseSource implements HeadPoseSource {
     private volatile boolean enabled;
     private Thread worker;
     private Integer permissionRequestedFor;
+    volatile String tracking = "等待眼镜";
+    volatile boolean relearn;
 
     UsbImuPoseSource(Context context) {
         this.context = context.getApplicationContext();
@@ -134,46 +136,81 @@ final class UsbImuPoseSource implements HeadPoseSource {
 
     private void readPackets(UsbDeviceConnection connection, UsbEndpoint in) {
         HeadImuFusion fusion = new HeadImuFusion();
-        StationaryGyroBias gyroBias = new StationaryGyroBias();
+        ImuClock clock = new ImuClock();
+        MagneticHeading magnet = new MagneticHeading();
+        boolean resting = false, trackingHardware = false;
+        String previousStatus = null;
         Object stream = new Object();
         Orientation initial = null;
         byte[] packet = new byte[XrProtocol.REPORT_SIZE];
         long lastPacket = System.nanoTime();
-        long lastSensor = 0;
+
+        // Opt-in, bounded sensor diagnostics. Never write raw samples in normal sessions.
+        final boolean probe = Log.isLoggable("XRDeskMag", Log.DEBUG);
+        final long probeEnd = lastPacket + 120_000_000_000L;
+        long lastProbe = 0;
         while (enabled && !Thread.currentThread().isInterrupted()) {
             int length = XrHidReports.read(connection, in, packet);
             long now = System.nanoTime();
             if (now - lastPacket >= SAMPLE_TIMEOUT_NS) return;
-            if (length < 56 || XrProtocol.u8(packet, 0) != XrProtocol.MAGIC_ACK
-                    || XrProtocol.u8(packet, 1) != XrProtocol.ACK_IMU_DATA) continue;
-            XrProtocol.Sensor sensor = XrProtocol.parseSensor(packet);
-            if (!finite(sensor.acc) || !finite(sensor.gyro)) continue;
-            lastPacket = now;
-            float dt = lastSensor == 0 ? 0 : (now - lastSensor) / 1e9f;
-            lastSensor = now;
-            if (dt <= 0 || dt >= 0.1f) {
-                gyroBias.resetRestWindow();
+            if (length < 56 || XrProtocol.u8(packet, 0) != XrProtocol.MAGIC_ACK) continue;
+            int type = XrProtocol.u8(packet, 1);
+            if (type != XrProtocol.ACK_IMU_DATA) {
+                if (probe && now < probeEnd && length == 64 &&
+                        (type == XrProtocol.CMD_DEVICE_INFO || type == XrProtocol.ACK_COMMAND)) {
+                    XrProtocol.DeviceInfo info = XrProtocol.parseDeviceInfo(packet);
+                    Log.d("XRDeskMag", "report=" + type + " gyroValid=" + info.gyroValid
+                            + " magnetValid=" + info.magnetValid);
+                }
                 continue;
             }
+            XrProtocol.Sensor sensor = XrProtocol.parseSensor(packet);
+            if (probe && now < probeEnd && now - lastProbe >= 20_000_000L) {
+                lastProbe = now;
+                Log.d("XRDeskMag", now + " " + sensor.tick + " " + java.util.Arrays.toString(sensor.mag)
+                        + " " + java.util.Arrays.toString(sensor.acc) + " " + java.util.Arrays.toString(sensor.gyro));
+            }
+            if (!valid(sensor.acc, 200) || !valid(sensor.gyro, 4000)) continue;
+            double dt = clock.step(sensor.tick, now);
+            if (dt < 0) {
+                fusion.gap();
+                magnet.reset();
+                continue;
+            }
+            if (dt == 0) continue;
+            lastPacket = now;
+            fusion.update(sensor.gyro, sensor.acc, dt);
+            if (fusion.orientation() == null) continue;
             if (initial == null) {
-                if (!fusion.alignToGravity(sensor.acc)) continue;
                 initial = fusion.orientation().inverse();
                 Log.i(TAG, "Received Air 3s IMU samples");
             }
-            boolean calibrated = gyroBias.calibrated;
-            boolean stationary = gyroBias.update(sensor.gyro, sensor.acc, sensor.mag, dt);
-            if (!calibrated && gyroBias.calibrated) {
-                Log.i(TAG, "Air 3s stationary gyro bias dps=" + java.util.Arrays.toString(gyroBias.bias));
+            if (relearn) {
+                relearn = false;
+                magnet.reset();
             }
-            if (!stationary) fusion.update(sensor.gyro, gyroBias.bias, sensor.acc, dt);
-            Orientation orientation = fusion.orientation();
+            Orientation orientation = magnet.update(fusion.orientation(), sensor.mag, dt,
+                    PointerSettingsProvider.magneticEnabled);
+            if (resting != fusion.stationary()) {
+                resting = fusion.stationary();
+                if (resting && probe) Log.d(TAG, "VQF rest bias dps=" + fusion.bias(0) + ","
+                        + fusion.bias(1) + "," + fusion.bias(2));
+            }
+            String status = magnet.status();
+            if (!status.equals(previousStatus) || trackingHardware != clock.hardware()) {
+                previousStatus = status;
+                trackingHardware = clock.hardware();
+                tracking = (magnet.trusted() ? "九轴" : "六轴") + " · VQF · "
+                        + (trackingHardware ? "硬件计时" : "系统计时") + "\n" + status;
+                Log.i(TAG, tracking);
+            }
             if (Thread.currentThread().isInterrupted()) return;
             sample = new Sample(initial.multiply(orientation), now, stream);
         }
     }
 
-    private static boolean finite(float[] values) {
-        for (float value : values) if (!Float.isFinite(value)) return false;
+    private static boolean valid(float[] values, float limit) {
+        for (float value : values) if (!Float.isFinite(value) || Math.abs(value) > limit) return false;
         return true;
     }
 }

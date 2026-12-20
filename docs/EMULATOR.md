@@ -232,3 +232,15 @@ XRDESK_FIXED_SBS_ONLY=true bash tests/emulator.sh
 运行 `XRDESK_BROWSER_FEATURE=volume-hud bash tests/emulator.sh`，在模拟器播放静音音轨时发送手机音量键，检查桌面和浏览器副屏反馈。截图保存在 `build/emulator-tests/browser-volume-{desk,browser}.png`。 加上 `XRDESK_FIXED_SBS_ONLY=true` 可检查固定 SBS 输出的音量提示和自动隐藏，截图为 `browser-volume-stereo.png`。
 
 真机直切验证使用 Android 15 及以上主用户，保持无线 ADB 助手、眼镜和蓝牙耳机连接。打开「设置 → 音频输出」，点选眼镜和耳机，核对当前输出标识与 `adb shell dumpsys audio` 中 STREAM_MUSIC 的 Devices。断开、重连耳机时检查列表刷新且应用不自动切换。音量以系统各设备原有值为准。
+
+## 陀螺仪鼠标
+
+运行 `XRDESK_GYRO_ONLY=true bash tests/emulator.sh`。检查手机顶部指向、翻腕稳定性、倾斜复位后垂直抬起、四向转动、复位后的静止位置、单指连续轻点、横纵滚动、双指长按后按姿态拖动和长按返回、设置页圆盘预览、返回触控板后的新原点和重启后的模式与手势绑定。设置截图写入 `build/emulator-tests/phone-gyro-settings.png`。模拟器注入固定姿态，真机传感器漂移需要另行验证。
+
+## Runtime 手势
+
+运行 `XRDESK_BINDINGS_ONLY=true bash tests/emulator.sh` 检查多个手势绑定同一动作、滚动轴拆分提示、拖动、工作区切换、重启和恢复默认。运行 `XRDESK_BROWSER_FEATURE=gestures bash tests/emulator.sh` 检查独立浏览器的滚动及跨进程手势配置刷新。
+
+## 眼镜头部追踪
+
+运行 `bash tests/head-tracking.sh` 进行离线传感器检查。运行 `XRDESK_BROWSER_FEATURE=head-settings bash tests/emulator.sh` 验证两端共享磁场辅助开关，以及无 USB 姿态时禁用回正。模拟姿态只验证 WebXR 接入，不验证真实硬件漂移。

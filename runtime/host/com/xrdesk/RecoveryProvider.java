@@ -12,7 +12,6 @@ public final class RecoveryProvider extends ContentProvider {
         boolean assistantStarting();
         boolean assistantFailed();
         void fixedSbsPreferenceChanged(boolean enabled);
-        void globalPreferencesChanged();
     }
 
     static volatile Listener listener;
@@ -28,11 +27,6 @@ public final class RecoveryProvider extends ContentProvider {
 
     static boolean backEnabled(Context context) {
         return preferences(context).getBoolean("back_enabled", true);
-    }
-
-    static GestureBindings profile(Context context, boolean gyro) {
-        return new GestureBindings(context.getSharedPreferences(
-                gyro ? "gyro-gestures" : "touchpad-gestures", Context.MODE_PRIVATE));
     }
 
     @Override public boolean onCreate() { return true; }
@@ -73,7 +67,14 @@ public final class RecoveryProvider extends ContentProvider {
 
     private Bundle global(Context context, String method, String profile, Bundle args) {
         if ("bindings".equals(method) || "bind".equals(method) || "defaults".equals(method)) {
-            return bindings(context, method, "gyro".equals(profile), args);
+            // Read-only compatibility for older browser settings pages.
+            Bundle result = new Bundle();
+            android.content.SharedPreferences old = context.getSharedPreferences(
+                    "gyro".equals(profile) ? "gyro-gestures" : "touchpad-gestures", Context.MODE_PRIVATE);
+            String[] keys = {"DRAG", "BACK", "OPEN", "CLOSE", "SCROLL", "LEFT", "RIGHT"};
+            String[] defaults = {"TAP_HOLD", "TWO_TAP", "THREE_UP", "UNBOUND", "TWO_VERTICAL", "THREE_RIGHT", "THREE_LEFT"};
+            for (int i = 0; i < keys.length; i++) result.putString(keys[i], old.getString(keys[i], defaults[i]));
+            return result;
         }
         android.content.SharedPreferences prefs = preferences(context);
         Bundle result = new Bundle();
@@ -142,25 +143,6 @@ public final class RecoveryProvider extends ContentProvider {
         result.putBoolean("back", backEnabled(context));
         result.putBoolean("sbs", fixedSbs(context));
         result.putBoolean("sbsConfigured", prefs.contains("fixed_sbs"));
-        return result;
-    }
-
-    private synchronized Bundle bindings(Context context, String method, boolean gyro, Bundle args) {
-        GestureBindings bindings = profile(context, gyro);
-        Bundle result = new Bundle();
-        if ("bind".equals(method)) {
-            GestureBindings.Action action = GestureBindings.Action.valueOf(args.getString("action"));
-            GestureBindings.Gesture gesture = GestureBindings.Gesture.valueOf(args.getString("gesture"));
-            GestureBindings.Action owner = bindings.actionFor(gesture);
-            if (owner != null && owner != action) result.putString("conflict", owner.label);
-            else bindings.set(action, gesture);
-        } else if ("defaults".equals(method)) {
-            bindings.restoreDefaults();
-        }
-        if (!"bindings".equals(method)) onDesk(Listener::globalPreferencesChanged);
-        for (GestureBindings.Action action : GestureBindings.Action.values()) {
-            result.putString(action.name(), bindings.gestureFor(action).name());
-        }
         return result;
     }
 

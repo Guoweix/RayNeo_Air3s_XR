@@ -29,6 +29,16 @@ public final class FixtureActivity extends Activity {
         body.addView(title);
 
         if (!detail) {
+            title.setOnClickListener(new android.view.View.OnClickListener() {
+                private int taps;
+                private long firstTap;
+                @Override public void onClick(android.view.View view) {
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (taps++ == 0) firstTap = now;
+                    title.setContentDescription(taps == 2 && now - firstTap <= android.view.ViewConfiguration.getDoubleTapTimeout()
+                            ? "Thumb double tap" : "Thumb taps " + taps);
+                }
+            });
             Button enter = new Button(this);
             enter.setText("Enter detail");
             enter.setAllCaps(false);

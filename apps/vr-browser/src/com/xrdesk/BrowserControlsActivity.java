@@ -1,5 +1,10 @@
 package com.xrdesk;
 
+import android.graphics.PointF;
+import com.xrdesk.GestureBindings.Action;
+import com.xrdesk.GestureBindings.Gesture;
+import com.xrdesk.GestureRecognizer.Phase;
+
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
@@ -93,7 +98,10 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         videoGesture = getPreferences(MODE_PRIVATE).getBoolean("video-gesture", false);
 
         gyro = new PhoneGyroMouse(this, handler, (x, y) -> {
-            if (browser != null) browser.aimPointer(x, y);
+            if (browser != null) {
+                browser.aimPointer(x, y);
+                if (touchpad.dragging()) browser.dragPointer();
+            }
         });
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(commands, new IntentFilter("com.xrdesk.CMD"), android.Manifest.permission.DUMP,
@@ -104,24 +112,43 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
 
         actions.register("pointer.move", (x, y) -> { if (browser != null && !gyroEnabled) browser.movePointer(x, y); });
         actions.register("pointer.click", (x, y) -> { if (browser != null) browser.clickPointer(); });
-        actions.register("gesture.doubleTap", (x, y) -> {
-            actions.send("pointer.click");
-            actions.send("pointer.click");
-        });
-        actions.register("gesture.twoTap", (x, y) -> actions.send("navigation.back"));
-        actions.register("pointer.drag.start", (x, y) -> { if (browser != null) browser.startScroll(); });
-        actions.register("pointer.drag.move", (x, y) -> { if (browser != null) browser.dragPointer(); });
-        actions.register("pointer.drag.end", (x, y) -> { if (browser != null) browser.endScroll(); });
-        actions.register("pointer.scroll.start", (x, y) -> { if (browser != null) browser.startScroll(); });
-        actions.register("pointer.scroll", (x, y) -> { if (browser != null) browser.scrollPointer(x, y); });
-        actions.register("pointer.scroll.end", (x, y) -> { if (browser != null) browser.endScroll(); });
         actions.register("navigation.back", (x, y) -> back());
         actions.register("workspace.open", (x, y) -> returnToWorkspace());
         actions.register("session.exit", (x, y) -> finishSession());
         actions.register("tracking.recenter", (x, y) -> recenter());
         actions.register("text.input", (x, y) -> { if (browser != null) browser.requestTextInput(); });
 
-        touchpad = new Touchpad(this, actions);
+        touchpad = new Touchpad(this, new InputActions.Target() {
+            public PointF cursor() { return browser == null ? new PointF() : browser.cursorPosition(); }
+            public void move(float x, float y) { actions.send("pointer.move", x, y); }
+            public void dispatch(Gesture g, Action a, Phase phase, PointF origin, float x, float y) {
+                if (g == Gesture.TWO_TAP && videoActive && videoGesture) {
+                    actions.send("video.toggle");
+                    return;
+                }
+                if (a.continuous()) {
+                    if (browser == null) return;
+                    if (phase == Phase.START) browser.startScroll(origin.x, origin.y);
+                    else if (phase == Phase.UPDATE) {
+                        if (a == Action.DRAG) browser.dragPointer();
+                        else browser.scrollPointer(x, y);
+                    } else browser.endScroll(phase == Phase.CANCEL);
+                    return;
+                }
+                if (phase != Phase.FIRE && phase != Phase.END) return;
+                switch (a) {
+                    case CLICK:
+                    case DOUBLE:
+                        if (browser != null) browser.clickPointer(origin.x, origin.y);
+                        if (a == Action.DOUBLE && browser != null) browser.clickPointer(origin.x, origin.y);
+                        break;
+                    case RESET: gyro.recenter(); break;
+                    case BACK: actions.send("navigation.back"); break;
+                    case OPEN: actions.send("workspace.open"); break;
+                    default: break; // Desk-only commands have no browser fallback.
+                }
+            }
+        });
         panel = new PhoneControlPanel(this, touchpad, "VR 浏览器设置", "关闭设置",
                 () -> panel.showSettings(false));
         status = panel.status;
@@ -137,11 +164,12 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         media.setVisibility(View.GONE);
         buildMedia();
         globalSettings = new GlobalSettings(this, panel, gyro, enabled -> {
-            touchpad.cancel();
+            touchpad.setGyro(enabled);
             gyroEnabled = enabled;
             gyro.setListening(phoneResumed && enabled);
         });
         gyroEnabled = globalSettings.gyroEnabled();
+        touchpad.setGyro(gyroEnabled);
         videoSettings = panel.appendSettingsGroup("浏览器视频");
         renderSettings();
         getWindow().setStatusBarColor(PhoneControlPanel.BACKGROUND);
@@ -376,6 +404,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         stopWatchingParkedDisplay();
         if (!ending && parkedPage == null) parkedPage = activity.saveParkedPage();
         requestStereo(false);
+        touchpad.cancel();
         browser = null;
         launchDisplay = -1;
         launchToken = null;
@@ -481,6 +510,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     }
 
     void setImmersiveVideo(boolean active) {
+        touchpad.cancel();
         if (!active) showVideoAngle(false);
         centerVideo.setVisibility(active ? View.VISIBLE : View.GONE);
         exitVideo.setVisibility(active ? View.VISIBLE : View.GONE);
@@ -502,7 +532,6 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         handlers.put("video.toggle", (x, y) -> browser.videoCommand(paused ? "play" : "pause", 0));
         handlers.put("video.seek", (x, y) -> browser.videoCommand("absolute", x));
         handlers.put("video.step", (x, y) -> browser.videoCommand("relative", seekStep * x));
-        if (videoGesture) handlers.put("gesture.twoTap", (x, y) -> actions.send("video.toggle"));
         actions.scene(handlers);
     }
 

@@ -1773,10 +1773,12 @@ public final class BrowserActivity extends Activity {
         }
     }
 
-    void clickPointer() {
+    android.graphics.PointF cursorPosition() { return new android.graphics.PointF(pointerX, pointerY); }
+
+    void clickPointer() { clickPointer(pointerX, pointerY); }
+
+    void clickPointer(float x, float y) {
         if (!resumed) return;
-        float x = pointerX;
-        float y = pointerY;
         long generation = ++editorGeneration;
         long now = android.os.SystemClock.uptimeMillis();
         sendTouch(now, android.view.MotionEvent.ACTION_DOWN, x, y);
@@ -1796,11 +1798,11 @@ public final class BrowserActivity extends Activity {
         }, 100);
     }
 
-    void startScroll() {
+    void startScroll(float x, float y) {
         endScroll();
         scrollStart = android.os.SystemClock.uptimeMillis();
-        scrollX = pointerX;
-        scrollY = pointerY;
+        scrollX = x;
+        scrollY = y;
         sendTouch(scrollStart, android.view.MotionEvent.ACTION_DOWN, scrollX, scrollY);
     }
 
@@ -1818,9 +1820,11 @@ public final class BrowserActivity extends Activity {
         sendTouch(scrollStart, android.view.MotionEvent.ACTION_MOVE, scrollX, scrollY);
     }
 
-    void endScroll() {
+    void endScroll() { endScroll(false); }
+
+    void endScroll(boolean cancel) {
         if (scrollStart == 0) return;
-        sendTouch(scrollStart, android.view.MotionEvent.ACTION_UP, scrollX, scrollY);
+        sendTouch(scrollStart, cancel ? android.view.MotionEvent.ACTION_CANCEL : android.view.MotionEvent.ACTION_UP, scrollX, scrollY);
         scrollStart = 0;
     }
 

@@ -244,13 +244,24 @@ public class XrInputService extends AccessibilityService {
     }
 
     boolean tap(int displayId, float x, float y, Runnable completed, Runnable cancelled) {
+        return tap(displayId, x, y, false, completed, cancelled);
+    }
+
+    boolean pointerTap(int displayId, float x, float y, boolean gyro, Runnable completed) {
+        // Keep rapid thumb taps from cancelling the previous accessibility stroke.
+        return tap(displayId, x, y, gyro, completed, null);
+    }
+
+    private boolean tap(int displayId, float x, float y, boolean gyro, Runnable completed, Runnable cancelled) {
         Path p = new Path();
         p.moveTo(x, y);
-        return dispatch(displayId, new GestureDescription.StrokeDescription(p, 0, 60),
+        return dispatch(displayId, new GestureDescription.StrokeDescription(p, 0, gyro ? 24 : 60),
                 completed == null && cancelled == null ? null : new GestureResultCallback() {
                     @Override
                     public void onCompleted(GestureDescription gesture) {
-                        if (completed != null) ui.postDelayed(completed, 100);
+                        // Accessibility editor queries can block the next thumb tap.
+                        if (completed != null) ui.postDelayed(completed, gyro
+                                ? android.view.ViewConfiguration.getDoubleTapTimeout() : 100);
                     }
 
                     @Override

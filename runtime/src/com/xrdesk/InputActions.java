@@ -1,10 +1,20 @@
 package com.xrdesk;
 
+import android.graphics.PointF;
+import com.xrdesk.GestureBindings.Action;
+import com.xrdesk.GestureBindings.Gesture;
+import com.xrdesk.GestureRecognizer.Phase;
 import java.util.HashMap;
 import java.util.Map;
 
 /** Routes each action to the handler for the current scene, then to the defaults. */
 final class InputActions {
+    interface Target {
+        PointF cursor();
+        void move(float dx, float dy);
+        void dispatch(Gesture gesture, Action action, Phase phase, PointF origin, float dx, float dy);
+    }
+
     interface Handler {
         void accept(float x, float y);
     }

@@ -19,7 +19,7 @@ import android.view.Display;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
-import android.view.ViewConfiguration;
+import com.xrdesk.GestureRecognizer.Phase;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
@@ -46,8 +46,6 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     private static final String TAG = XrInputService.TAG;
     private static final String ACTION_CMD = "com.xrdesk.CMD";
     private static final float SENSITIVITY = 1.8f;
-    private static final long THIRD_FINGER_GRACE_MS = 140;
-
     private final PadTrace padTrace = new PadTrace();
     private WorkspaceSession session;
     private DisplayManager displays;
@@ -59,34 +57,8 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     private float cursorX = dispW / 2f;
     private float cursorY = dispH / 2f;
 
-    private float lastX, lastY, downX, downY;
-    private boolean moved;
-    private int touchSlop;
-    private int doubleTapSlop;
-    private long multitouchStarted;
-    private int maxPointers;
-    private final float[] centroid = new float[2];
-    private boolean multiMoved;
-    private boolean multiEnded;
-    private boolean multiTapMoved;
-    private Action swipeAction;
-    private boolean workspacePreview;
-    private boolean collapseDrawerSwipe;
-    private float initialSpanX, initialSpanY;
-    private static final int THREE_HORIZONTAL = 1;
-    private static final int THREE_VERTICAL = 2;
-    private int gestureAxis;
-    private int gestureDirection;
-    private int pageDirection;
-    private boolean drawerGesture;
-    private boolean draggingAppPage;
-    private float gestureCursorX, gestureCursorY;
-    private boolean verticalScroll;
+    private boolean workspacePreview, draggingAppPage, drawerScroll;
     private float scrollX, scrollY;
-
-    private boolean tapPending;
-    private float tapX, tapY;
-    private boolean secondTap;
     private XrInputService.TouchStroke touchStroke;
 
     private TextView statusView;
@@ -107,9 +79,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     private boolean settingsOpen;
     private volatile boolean wirelessBackStarting;
     private volatile boolean wirelessBackFailed;
-    private View touchpad;
-    private GestureBindings touchpadBindings;
-    private GestureBindings gyroBindings;
+    private Touchpad touchpad;
     private GlobalSettings globalSettings;
     private boolean gyroEnabled;
     private PhoneGyroMouse phoneGyro;
@@ -122,22 +92,6 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
             refreshControls();
         }
     };
-    private final Runnable singleTap = new Runnable() {
-        @Override
-        public void run() {
-            commitPendingTap();
-        }
-    };
-    private final Runnable beginDrag = new Runnable() {
-        @Override
-        public void run() {
-            if (secondTap && maxPointers == 1 && touchStroke == null
-                    && activeBindings().actionFor(Gesture.TAP_HOLD) == Action.DRAG) {
-                touchStroke = beginTouch(cursorX, cursorY);
-            }
-        }
-    };
-
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) {}
 
@@ -166,7 +120,8 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
             if (cmd == null) return;
             Log.i(TAG, "CMD " + cmd);
             if ("gyro_pose".equals(cmd) && PhoneGyroMouse.isEmulator()) {
-                phoneGyro.emulate(intent.getFloatExtra("yaw", 0f), intent.getFloatExtra("pitch", 0f));
+                phoneGyro.emulate(intent.getFloatExtra("yaw", 0f), intent.getFloatExtra("pitch", 0f),
+                        intent.getFloatExtra("roll", 0f));
             } else if ("pad_trace".equals(cmd)) padTrace.setEnabled(intent.getBooleanExtra("enabled", true));
             else if ("head".equals(cmd) || "head_clear".equals(cmd) || "head_status".equals(cmd)
                     || "recenter".equals(cmd)) {
@@ -202,9 +157,6 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         super.onCreate(savedInstanceState);
         preferFixedSbs = getIntent().getBooleanExtra(CompositedDisplay.EXTRA_FIXED_SBS,
                 RecoveryProvider.fixedSbs(this));
-        ViewConfiguration config = ViewConfiguration.get(this);
-        touchSlop = config.getScaledTouchSlop();
-        doubleTapSlop = config.getScaledDoubleTapSlop();
         session = WorkspaceSession.get(this);
         session.controls = this;
         RecoveryProvider.listener = this;
@@ -212,13 +164,9 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         displays.registerDisplayListener(displayListener, ui);
         BackInputBridge.openSession();
         BackInputBridge.setEnabled(RecoveryProvider.backEnabled(this));
-        globalPreferencesChanged();
         phoneGyro = new PhoneGyroMouse(this, ui, new PhoneGyroMouse.Listener() {
             @Override public void aim(float x, float y) { aimPhoneCursor(x, y); }
         });
-        for (Action action : Action.values()) {
-            inputActions.register(action.name(), (x, y) -> executeGestureAction(action));
-        }
         buildUi();
 
         IntentFilter f = new IntentFilter(ACTION_CMD);
@@ -319,8 +267,21 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     private void buildUi() {
         getWindow().setStatusBarColor(PhoneControlPanel.BACKGROUND);
         getWindow().setNavigationBarColor(PhoneControlPanel.BACKGROUND);
-        touchpad = new View(this);
-        touchpad.setOnTouchListener((view, event) -> onPadTouch(event));
+        touchpad = new Touchpad(this, new InputActions.Target() {
+            public PointF cursor() { return cursorPosition(); }
+            public void move(float x, float y) { moveBy(x * SENSITIVITY, y * SENSITIVITY); }
+            public void dispatch(Gesture g, Action a, Phase phase, PointF origin, float x, float y) {
+                deskGesture(g, a, phase, origin, x, y);
+            }
+        });
+        touchpad.setOnTouchListener((view, event) -> {
+            padTrace.record(event);
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && XrInputService.get() != null)
+                XrInputService.get().cancelPendingBack();
+            if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL)
+                padTrace.finish(MotionEvent.actionToString(event.getActionMasked()));
+            return false;
+        });
         panel = new PhoneControlPanel(this, touchpad, "XR Desk 设置", "返回触控板",
                 () -> showSettings(false));
         statusView = panel.status;
@@ -340,10 +301,12 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         globalSettings = new GlobalSettings(this, panel, phoneGyro, enabled -> {
             resetPad();
             gyroEnabled = enabled;
+            touchpad.setGyro(enabled);
             refreshControls();
         });
         addKeyboardSettings();
         gyroEnabled = globalSettings.gyroEnabled();
+        touchpad.setGyro(gyroEnabled);
         setContentView(panel);
         refreshControls();
     }
@@ -369,17 +332,8 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
                 14, 0xffa6b8ca));
     }
 
-    @Override public void globalPreferencesChanged() {
-        touchpadBindings = RecoveryProvider.profile(this, false);
-        gyroBindings = RecoveryProvider.profile(this, true);
-    }
-
     @Override public void fixedSbsPreferenceChanged(boolean value) {
         preferFixedSbs = value;
-    }
-
-    private GestureBindings activeBindings() {
-        return gyroEnabled ? gyroBindings : touchpadBindings;
     }
 
     private void showSettings(boolean open) {
@@ -479,182 +433,63 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         });
     }
 
-    private boolean onPadTouch(MotionEvent e) {
-        padTrace.record(e);
-        switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (XrInputService.get() != null) XrInputService.get().cancelPendingBack();
-                lastX = downX = e.getX();
-                lastY = downY = e.getY();
-                maxPointers = 1;
-                moved = false;
-                multiMoved = false;
-                multiEnded = false;
-                multiTapMoved = false;
-                swipeAction = null;
-                workspacePreview = false;
-                collapseDrawerSwipe = false;
-                gestureAxis = 0;
-                gestureDirection = 0;
-                pageDirection = 0;
-                draggingAppPage = false;
-                drawerGesture = session.isDrawerVisible();
-                secondTap = tapPending
-                        && Math.hypot(downX - tapX, downY - tapY) <= doubleTapSlop;
-                if (secondTap) {
-                    ui.removeCallbacks(singleTap);
-                    ui.postDelayed(beginDrag, ViewConfiguration.getTapTimeout());
-                } else {
-                    commitPendingTap();
-                }
-                break;
-            case MotionEvent.ACTION_POINTER_DOWN:
-                // Once scrolling starts, keep that gesture until its fingers lift.
-                if (multiEnded || (maxPointers == 2 && multiMoved)) {
-                    if (padTrace.isActive()) {
-                        padTrace.mark(e.getEventTime(), multiEnded ? "finger_after_lift"
-                                : "finger_after_two_finger_commit");
-                    }
-                    break;
-                }
-                if (secondTap) {
-                    ui.removeCallbacks(beginDrag);
-                    finishTouch();
-                    tapPending = false;
-                    secondTap = false;
-                }
-                if (e.getPointerCount() > maxPointers) {
-                    maxPointers = e.getPointerCount();
-                    if (maxPointers > 3) session.finishWorkspaceDrag(false);
-                    readCentroid(e);
-                    lastX = downX = centroid[0];
-                    lastY = downY = centroid[1];
-                    multiTapMoved = false;
-                    multitouchStarted = e.getEventTime();
-                    if (maxPointers == 2) {
-                        gestureCursorX = cursorX;
-                        gestureCursorY = cursorY;
-                        initialSpanX = e.getX(1) - e.getX(0);
-                        initialSpanY = e.getY(1) - e.getY(0);
-                    }
-                }
-                break;
-            case MotionEvent.ACTION_MOVE:
-                if (maxPointers == 1) {
-                    moveSingleFinger(e);
-                } else if (!multiEnded && e.getPointerCount() == maxPointers) {
-                    moveMultipleFingers(e);
-                }
-                break;
-            case MotionEvent.ACTION_POINTER_UP:
-                if (!multiEnded && (e.getPointerCount() == maxPointers || multiMoved)) {
-                    if (e.getPointerCount() == maxPointers) moveMultipleFingers(e);
-                    multiEnded = true;
-                    finishTouch();
-                }
-                break;
-            case MotionEvent.ACTION_UP:
-                if (padTrace.isActive()) {
-                    padTrace.finish("used=" + maxPointers + " axis=" + threeFingerAxis()
-                            + " direction=" + gestureDirection + " twoFingerCommitted=" + multiMoved
-                            + " drawerVisible=" + session.isDrawerVisible()
-                            + " transitioning=" + session.isTransitioning() + " display=" + targetDisplayId);
-                }
-                ui.removeCallbacks(beginDrag);
-                if (maxPointers == 1) {
-                    finishSingleFinger(e);
-                } else if ((maxPointers == 2 || maxPointers == 3) && !multiMoved && !multiTapMoved
-                        && e.getEventTime() - multitouchStarted < ViewConfiguration.getLongPressTimeout()) {
-                    runGestureAction(activeBindings().actionFor(maxPointers == 2 ? Gesture.TWO_TAP : Gesture.THREE_TAP));
-                } else if (maxPointers == 2 && (pageDirection != 0 || draggingAppPage) && drawerGesture) {
-                    session.finishHorizontalGesture(gestureCursorX, gestureCursorY, pageDirection, draggingAppPage);
-                    draggingAppPage = false;
-                } else if (maxPointers == 2 || maxPointers == 3) {
-                    boolean committed = maxPointers == 2 || gestureDirection != 0;
-                    boolean handled = workspacePreview && session.finishWorkspaceDrag(committed);
-                    if (!handled && committed) {
-                        if (collapseDrawerSwipe) session.dismissDrawer();
-                        else runGestureAction(swipeAction);
-                    }
-                }
-                finishTouch();
-                secondTap = false;
-                maxPointers = 0;
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                padTrace.finish("cancelled_by_input_dispatch used=" + maxPointers);
-                resetPad();
-                break;
-            default:
-                break;
-        }
-        return true;
-    }
-
-    private void moveSingleFinger(MotionEvent e) {
-        float x = e.getX();
-        float y = e.getY();
-        if (!moved && Math.hypot(x - downX, y - downY) <= touchSlop) return;
-        if (!moved && secondTap) {
-            ui.removeCallbacks(beginDrag);
-            tapPending = false;
-            if (touchStroke == null && activeBindings().actionFor(Gesture.TAP_HOLD) == Action.DRAG) {
-                touchStroke = beginTouch(cursorX, cursorY);
+    private void deskGesture(Gesture g, Action operation, Phase phase, PointF origin, float dx, float dy) {
+        if (phase == Phase.START) {
+            workspacePreview = draggingAppPage = false;
+            drawerScroll = operation == Action.SCROLL && session.isDrawerVisible();
+            if (drawerScroll) scrollX = 0;
+            if (operation.continuous() && !drawerScroll) {
+                scrollX = origin.x;
+                scrollY = origin.y;
+                touchStroke = beginTouch(scrollX, scrollY);
             }
+            return;
         }
-        moved = true;
-        if (!gyroEnabled) moveBy((x - lastX) * SENSITIVITY, (y - lastY) * SENSITIVITY);
-        lastX = x;
-        lastY = y;
-        if (touchStroke != null) touchStroke.move(cursorX, cursorY);
-    }
-
-    private void finishSingleFinger(MotionEvent e) {
-        if (secondTap) {
-            tapPending = false;
-            if (!moved && touchStroke == null
-                    && e.getEventTime() - e.getDownTime() < ViewConfiguration.getTapTimeout()) {
-                XrInputService svc = XrInputService.get();
-                if (svc != null && targetDisplayId >= 0 && !session.isTransitioning()) {
-                    svc.doubleTap(targetDisplayId, cursorX, cursorY);
+        if (phase == Phase.UPDATE) {
+            if (drawerScroll) {
+                if (g.horizontal()) {
+                    scrollX += dx;
+                    draggingAppPage |= session.dragAppPage(origin.x, origin.y, scrollX / Math.max(1f, touchpad.getWidth() * 0.65f));
                 }
+            } else if (operation.continuous()) {
+                if (touchStroke == null) return;
+                if (operation == Action.DRAG) touchStroke.move(cursorX, cursorY);
+                else {
+                    scrollX = clamp(scrollX + dx * SENSITIVITY, 0, dispW - 1);
+                    scrollY = clamp(scrollY + dy * SENSITIVITY, 0, dispH - 1);
+                    touchStroke.move(scrollX, scrollY);
+                }
+            } else {
+                float travel = g.horizontal() ? touchpad.getWidth() * 0.65f : touchpad.getHeight() * 0.4f;
+                float progress = Math.abs(g.horizontal() ? dx : dy) / Math.max(1f, travel);
+                if (operation == Action.LEFT || operation == Action.RIGHT)
+                    workspacePreview |= session.dragWorkspace(true, operation == Action.RIGHT ? progress : -progress);
+                else if (operation == Action.OPEN || operation == Action.DISMISS)
+                    workspacePreview |= session.dragWorkspace(false, operation == Action.OPEN ? progress : -progress);
             }
-        } else if (!moved
-                && Math.hypot(e.getX() - downX, e.getY() - downY) <= touchSlop
-                && e.getEventTime() - e.getDownTime() < ViewConfiguration.getLongPressTimeout()) {
-            tapX = e.getX();
-            tapY = e.getY();
-            tapPending = true;
-            ui.postDelayed(singleTap, ViewConfiguration.getDoubleTapTimeout());
+            return;
         }
-    }
-
-    private void readCentroid(MotionEvent e) {
-        float x = 0;
-        float y = 0;
-        int count = e.getPointerCount();
-        for (int i = 0; i < count; i++) {
-            x += e.getX(i);
-            y += e.getY(i);
+        if (phase == Phase.END || phase == Phase.CANCEL) {
+            boolean commit = phase == Phase.END;
+            finishTouch();
+            if (drawerScroll && g.horizontal()) {
+                int direction = !commit || dx == 0 ? 0 : dx < 0 ? 1 : -1;
+                session.finishHorizontalGesture(origin.x, origin.y, direction, draggingAppPage);
+            }
+            boolean preview = workspacePreview;
+            workspacePreview = drawerScroll = draggingAppPage = false;
+            if (preview && session.finishWorkspaceDrag(commit)) return;
+            if (!commit || operation.continuous()) return;
         }
-        centroid[0] = x / count;
-        centroid[1] = y / count;
-    }
-
-    private String threeFingerAxis() {
-        if (gestureAxis == THREE_VERTICAL) return "vertical";
-        if (gestureAxis == THREE_HORIZONTAL) return "horizontal";
-        return "none";
-    }
-
-    private final InputActions inputActions = new InputActions();
-
-    private void runGestureAction(Action operation) {
-        if (operation != null) inputActions.send(operation.name());
-    }
-
-    private void executeGestureAction(Action operation) {
         switch (operation) {
+            case CLICK: doClick(origin.x, origin.y); break;
+            case DOUBLE:
+                XrInputService svc = XrInputService.get();
+                if (svc != null && targetDisplayId >= 0 && !session.isTransitioning())
+                    svc.doubleTap(targetDisplayId, origin.x, origin.y);
+                break;
+            case RESET: phoneGyro.recenter(); break;
+            case DISMISS: if (session.isDrawerVisible()) session.dismissDrawer(); break;
             case BACK: handleBack(); break;
             case OPEN: bringDesktop(); break;
             case CLOSE:
@@ -668,121 +503,6 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
             case RIGHT: cycleApp(1); break;
             default: break;
         }
-    }
-
-    private void moveMultipleFingers(MotionEvent e) {
-        readCentroid(e);
-        float dx = centroid[0] - downX;
-        float dy = centroid[1] - downY;
-        if (maxPointers == 3) {
-            float ax = Math.abs(dx);
-            float ay = Math.abs(dy);
-            multiTapMoved |= Math.hypot(dx, dy) > touchSlop;
-            if (gestureAxis == 0) {
-                if (dy < -touchSlop && ay >= ax * 0.85f) {
-                    gestureAxis = THREE_VERTICAL;
-                } else if (ax > touchSlop && ax > ay * 1.25f) {
-                    gestureAxis = THREE_HORIZONTAL;
-                } else if (dy > touchSlop && ay > ax * 1.25f) {
-                    gestureAxis = THREE_VERTICAL;
-                }
-            }
-            if (padTrace.isActive() && e.getActionMasked() == MotionEvent.ACTION_POINTER_UP) {
-                padTrace.mark(e.getEventTime(), "threeFingerRelease dx=" + Math.round(dx)
-                        + " dy=" + Math.round(dy) + " touchSlop=" + touchSlop);
-            }
-            float displacement = gestureAxis == THREE_HORIZONTAL ? dx : dy;
-            int distance = gestureAxis == THREE_VERTICAL && dy < 0 ? 2 * touchSlop : 4 * touchSlop;
-            gestureDirection = gestureAxis == 0 || Math.abs(displacement) <= distance
-                    ? 0 : displacement < 0 ? 1 : -1;
-            if (multiMoved) {
-                moveContinuousSwipe();
-            } else if (gestureAxis != 0) {
-                boolean horizontal = gestureAxis == THREE_HORIZONTAL;
-                Gesture gesture = horizontal ? (dx < 0 ? Gesture.THREE_LEFT : Gesture.THREE_RIGHT)
-                        : (dy < 0 ? Gesture.THREE_UP : Gesture.THREE_DOWN);
-                collapseDrawerSwipe = drawerGesture && gesture == Gesture.THREE_DOWN;
-                swipeAction = collapseDrawerSwipe ? null : activeBindings().actionFor(gesture);
-                if (swipeAction == Action.DRAG || swipeAction == Action.SCROLL) {
-                    if (gestureDirection != 0) {
-                        if (workspacePreview) session.finishWorkspaceDrag(false);
-                        workspacePreview = false;
-                        verticalScroll = !horizontal;
-                        startContinuousSwipe();
-                        moveContinuousSwipe();
-                    }
-                } else {
-                    previewWorkspaceSwipe(horizontal, displacement);
-                }
-            }
-            return;
-        }
-        if (maxPointers != 2) return;
-        float spanDeltaX = e.getX(1) - e.getX(0) - initialSpanX;
-        float spanDeltaY = e.getY(1) - e.getY(0) - initialSpanY;
-        float translation = (float) Math.hypot(dx, dy);
-        float spanChange = (float) Math.hypot(spanDeltaX, spanDeltaY);
-        multiTapMoved |= translation > touchSlop || spanChange > 2 * touchSlop;
-        if (!multiMoved) {
-            if (translation <= 2 * touchSlop || spanChange >= 2 * translation) return;
-            // Leave time for the third finger before committing a continuous two-finger stroke.
-            if (e.getActionMasked() == MotionEvent.ACTION_MOVE
-                    && e.getEventTime() - multitouchStarted < THIRD_FINGER_GRACE_MS) return;
-            if (padTrace.isActive()) {
-                padTrace.mark(e.getEventTime(), "twoFingerCommit secondFingerAge="
-                        + (e.getEventTime() - multitouchStarted) + "ms");
-            }
-            multiMoved = true;
-            verticalScroll = Math.abs(dy) >= Math.abs(dx);
-            swipeAction = activeBindings().actionFor(verticalScroll ? Gesture.TWO_VERTICAL : Gesture.TWO_HORIZONTAL);
-            if (swipeAction == Action.DRAG || (!drawerGesture && (swipeAction == Action.SCROLL
-                    || (!verticalScroll && swipeAction == null)))) startContinuousSwipe();
-        }
-        if (drawerGesture && !verticalScroll && swipeAction == null) {
-            pageDirection = Math.abs(dx) <= 2 * touchSlop ? 0 : dx < 0 ? 1 : -1;
-            float progress = dx / Math.max(1f, touchpad.getWidth() * 0.65f);
-            draggingAppPage |= session.dragAppPage(gestureCursorX, gestureCursorY, progress);
-        } else if (touchStroke != null) {
-            moveContinuousSwipe();
-        }
-    }
-
-    private void previewWorkspaceSwipe(boolean horizontal, float displacement) {
-        float travel = horizontal ? touchpad.getWidth() * 0.65f : touchpad.getHeight() * 0.4f;
-        float progress = Math.abs(displacement) / Math.max(1f, travel);
-        if (swipeAction == Action.LEFT || swipeAction == Action.RIGHT) {
-            workspacePreview |= session.dragWorkspace(true, swipeAction == Action.RIGHT ? progress : -progress);
-        } else if (swipeAction == Action.OPEN || collapseDrawerSwipe) {
-            workspacePreview |= session.dragWorkspace(false, swipeAction == Action.OPEN ? progress : -progress);
-        } else if (workspacePreview) {
-            session.finishWorkspaceDrag(false);
-            workspacePreview = false;
-        }
-    }
-
-    private void startContinuousSwipe() {
-        multiMoved = true;
-        scrollX = cursorX;
-        scrollY = cursorY;
-        touchStroke = beginTouch(scrollX, scrollY);
-    }
-
-    private void moveContinuousSwipe() {
-        float dx = (centroid[0] - lastX) * SENSITIVITY;
-        float dy = (centroid[1] - lastY) * SENSITIVITY;
-        lastX = centroid[0];
-        lastY = centroid[1];
-        if (swipeAction == Action.DRAG) {
-            if (!gyroEnabled) moveBy(dx, dy);
-            if (touchStroke != null) touchStroke.move(cursorX, cursorY);
-            return;
-        }
-        if (verticalScroll) {
-            scrollY = clamp(scrollY + dy, 0, dispH - 1);
-        } else {
-            scrollX = clamp(scrollX + dx, 0, dispW - 1);
-        }
-        if (touchStroke != null) touchStroke.move(scrollX, scrollY);
     }
 
     private XrInputService.TouchStroke beginTouch(float x, float y) {
@@ -802,28 +522,9 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         }
     }
 
-    private void commitPendingTap() {
-        ui.removeCallbacks(singleTap);
-        if (tapPending) {
-            tapPending = false;
-            Action operation = activeBindings().actionFor(Gesture.TAP);
-            if (operation == null) doClick();
-            else runGestureAction(operation);
-        }
-    }
-
     private void resetPad() {
         padTrace.finish("touchpad_reset");
-        if (session != null) session.finishWorkspaceDrag(false);
-        if (draggingAppPage) {
-            session.finishHorizontalGesture(gestureCursorX, gestureCursorY, 0, true);
-            draggingAppPage = false;
-        }
-        ui.removeCallbacks(singleTap);
-        ui.removeCallbacks(beginDrag);
-        tapPending = false;
-        secondTap = false;
-        maxPointers = 0;
+        if (touchpad != null) touchpad.cancel();
         finishTouch();
     }
 
@@ -905,7 +606,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         updateDisplaySize(glasses);
         setCursor(dispW / 2f, dispH / 2f);
         session.attachDisplay(display);
-        if (gyroEnabled) phoneGyro.resetMode();
+        if (gyroEnabled) phoneGyro.attachDisplay();
         pendingDrawer = !phoneResumed;
         if (phoneResumed) bringDesktop();
         updateCursor();
@@ -1191,9 +892,11 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         refreshControls();
     }
 
-    private void doClick() {
+    private void doClick() { doClick(cursorX, cursorY); }
+
+    private void doClick(float clickX, float clickY) {
         if (session.isTransitioning()) {
-            if (session.tapLaunchConfirmation(targetDisplayId, cursorX, cursorY)) {
+            if (session.tapLaunchConfirmation(targetDisplayId, clickX, clickY)) {
                 status("系统确认 · 点击已派发");
             }
             return;
@@ -1209,10 +912,10 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         }
         if (keyboardRequested) {
             int display = targetDisplayId;
-            float x = cursorX;
-            float y = cursorY;
+            float x = clickX;
+            float y = clickY;
             long selection = inputSelection;
-            svc.tap(display, x, y, new Runnable() {
+            svc.pointerTap(display, x, y, gyroEnabled, new Runnable() {
                 @Override
                 public void run() {
                     if (inputSelection != selection) return;
@@ -1226,16 +929,16 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         clearInputSelection();
         int display = targetDisplayId;
         long selection = inputSelection;
-        float x = cursorX;
-        float y = cursorY;
-        boolean ok = svc.tap(display, x, y, new Runnable() {
+        float x = clickX;
+        float y = clickY;
+        boolean ok = svc.pointerTap(display, x, y, gyroEnabled, new Runnable() {
             @Override
             public void run() {
                 selectFieldAt(display, selection, x, y);
             }
         });
-        status("tap display=" + targetDisplayId
-                + " (" + (int) cursorX + "," + (int) cursorY + ") -> " + ok);
+        Log.i(TAG, "tap display=" + targetDisplayId
+                + " (" + (int) clickX + "," + (int) clickY + ") -> " + ok);
     }
 
     private void doLongPress() {
@@ -1324,21 +1027,13 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     }
 
     private void updateGyroListening() {
-        phoneGyro.setListening(phoneResumed && gyroEnabled && !settingsOpen && targetDisplayId >= 0);
+        phoneGyro.setListening(phoneResumed && gyroEnabled && targetDisplayId >= 0);
     }
 
     private void aimPhoneCursor(float x, float y) {
         if (!gyroEnabled || targetDisplayId < 0) return;
-        float screenX = x;
-        float screenY = y;
-        switch (getDisplay().getRotation()) {
-            case Surface.ROTATION_90: screenX = -y; screenY = x; break;
-            case Surface.ROTATION_180: screenX = -x; screenY = -y; break;
-            case Surface.ROTATION_270: screenX = y; screenY = -x; break;
-            default: break;
-        }
-        setCursor((1 + screenX) * dispW / 2f, (1 + screenY) * dispH / 2f);
-        if (touchStroke != null && (secondTap || swipeAction == Action.DRAG)) {
+        setCursor((1 + x) * dispW / 2f, (1 + y) * dispH / 2f);
+        if (touchStroke != null && touchpad.dragging()) {
             touchStroke.move(cursorX, cursorY);
         }
     }

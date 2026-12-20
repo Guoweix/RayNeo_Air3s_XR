@@ -711,7 +711,7 @@ public final class WorkspaceChecks extends Instrumentation {
         String label = "自动弹出手机键盘";
         Point size = new Point();
         getTargetContext().getSystemService(DisplayManager.class).getDisplay(0).getRealSize(size);
-        for (int i = 0; i < 3 && findNode(0, label) == null; i++) {
+        for (int i = 0; i < 7 && findNode(0, label) == null; i++) {
             shell("input -d 0 swipe 20 " + size.y * 4 / 5 + " 20 " + size.y / 4 + " 120");
             automation.waitForIdle(450, 3000);
         }
@@ -1018,6 +1018,62 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkBrowserFeature() throws Exception {
+        if ("head-settings".equals(browserFeature)) {
+            String label = "自动磁场辅助";
+            tapPhoneControl("设置");
+            scrollToSetting(label);
+            boolean initial = findNode(0, label).isChecked();
+            try {
+                tapPhoneControl(label);
+                await("Desk changed magnetic mode", () -> findNode(0, label).isChecked() != initial);
+                tapPhoneControl("返回触控板");
+                shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + BUNDLED_HOME);
+                awaitNode(glasses, "XR Desk WebXR test");
+                tapPhoneControl("设置");
+                scrollToSetting(label);
+                require(findNode(0, label).isChecked() != initial, "Browser did not receive the Desk preference");
+                scrollToSetting("等待眼镜头部追踪");
+                require(!findNode(0, "姿态回正").isEnabled(), "Reset enabled without a USB session");
+                tapPhoneControl(label);
+                await("Browser restored magnetic mode", () -> findNode(0, label).isChecked() == initial);
+                tapPhoneControl("关闭设置");
+                passed("shared tracking settings and absent USB sensor");
+            } finally {
+                Bundle args = new Bundle();
+                args.putBoolean("enabled", initial);
+                getTargetContext().getContentResolver().call(InputSettings.URI, "head", "enable", args);
+            }
+            return;
+        }
+        if ("gestures".equals(browserFeature)) {
+            GestureBindings profile = GestureBindings.request(getTargetContext(), false, "read", null);
+            GestureBindings.Gesture tap = GestureBindings.Gesture.THREE_TAP;
+            Bundle change = new Bundle();
+            change.putString("gesture", tap.name());
+            change.putString("action", "BACK");
+            try {
+                shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + BUNDLED_HOME);
+                awaitNode(glasses, "XR Desk WebXR test");
+                click(glasses, "Open browser test page");
+                awaitNode(glasses, "Browser navigation test");
+                automation.waitForIdle(350, 4000);
+                cursor(800, 875);
+                swipe(2, 0, -300);
+                click(glasses, "Confirm scroll and click");
+                await("browser scroll and click", () ->
+                        shell("logcat -d -s XRDeskWebXR:I").contains("PASS page scrolled and button clicked"));
+                GestureBindings.request(getTargetContext(), false, "bind", change);
+                SystemClock.sleep(300);
+                tapThreeFingers();
+                awaitNode(glasses, "XR Desk WebXR test");
+                passed("browser scroll and live Runtime profile change to three-finger Back");
+                returnToWorkspaceWithGesture();
+            } finally {
+                change.putString("action", profile.get(tap).name());
+                GestureBindings.request(getTargetContext(), false, "bind", change);
+            }
+            return;
+        }
         if ("volume-hud".equals(browserFeature)) {
             int original = mediaVolume();
             // Give Android an active media stream without producing audible sound.
@@ -1418,6 +1474,7 @@ public final class WorkspaceChecks extends Instrumentation {
         awaitNode(0, "退出 VR");
         awaitNode(0, "播放进度");
         tapPhoneControl("设置");
+        scrollToSetting("浏览器视频");
         if (findNode(0, "快进步长：15 秒") != null) {
             tapPhoneControl("快进步长：15 秒");
             awaitNode(0, "快进步长：30 秒");
@@ -1862,12 +1919,12 @@ public final class WorkspaceChecks extends Instrumentation {
     private void scrollToSetting(String label) throws Exception {
         Point size = new Point();
         getTargetContext().getSystemService(DisplayManager.class).getDisplay(0).getRealSize(size);
-        for (int i = 0; i < 3 && findNode(0, label) == null; i++) {
+        for (int i = 0; i < 7 && findNode(0, label) == null; i++) {
             shell("input -d 0 swipe " + size.x / 2 + " " + size.y * 4 / 5 + " "
                     + size.x / 2 + " " + size.y / 3 + " 350");
             automation.waitForIdle(250, 3000);
         }
-        for (int i = 0; i < 5 && findNode(0, label) == null; i++) {
+        for (int i = 0; i < 7 && findNode(0, label) == null; i++) {
             shell("input -d 0 swipe " + size.x / 2 + " " + size.y / 3 + " "
                     + size.x / 2 + " " + size.y * 4 / 5 + " 350");
             automation.waitForIdle(250, 3000);
@@ -1882,43 +1939,93 @@ public final class WorkspaceChecks extends Instrumentation {
         awaitNode(0, result);
     }
 
+    private void checkGestureModel() {
+        android.content.SharedPreferences old = getTargetContext()
+                .getSharedPreferences("test-legacy-gestures", Context.MODE_PRIVATE);
+        old.edit().clear().putString("OPEN", "THREE_TAP").putString("BACK", "TAP")
+                .putString("DRAG", "TWO_HORIZONTAL").apply();
+        GestureBindings migrated = new GestureBindings(true);
+        migrated.migrate(old);
+        old.edit().clear().apply();
+        require(migrated.get(GestureBindings.Gesture.THREE_TAP) == GestureBindings.Action.OPEN
+                && migrated.get(GestureBindings.Gesture.THREE_UP) == GestureBindings.Action.NONE
+                && migrated.get(GestureBindings.Gesture.TAP) == GestureBindings.Action.BACK
+                && migrated.get(GestureBindings.Gesture.TWO_LEFT) == GestureBindings.Action.DRAG
+                && migrated.get(GestureBindings.Gesture.TWO_RIGHT) == GestureBindings.Action.DRAG,
+                "Legacy directions or overrides lost");
+        onMain(() -> {
+            List<String> events = new ArrayList<>();
+            GestureRecognizer recognizer = new GestureRecognizer(session.controls.getWindow().getDecorView(),
+                    new InputActions.Target() {
+                        public PointF cursor() { return new PointF(123, 456); }
+                        public void move(float x, float y) { throw new AssertionError("Gyro pointer moved"); }
+                        public void dispatch(GestureBindings.Gesture g, GestureBindings.Action a,
+                                             GestureRecognizer.Phase phase, PointF origin, float dx, float dy) {
+                            events.add(a.name() + "." + phase.name());
+                        }
+                    });
+            GestureBindings profile = new GestureBindings(true);
+            profile.set(GestureBindings.Gesture.DOUBLE, GestureBindings.Action.BACK, false);
+            recognizer.configure(profile);
+            long time = SystemClock.uptimeMillis();
+            for (int i = 0; i < 2; i++) {
+                long start = time + 100 * i;
+                MotionEvent down = MotionEvent.obtain(start, start, MotionEvent.ACTION_DOWN, 80, 90, 0);
+                MotionEvent up = MotionEvent.obtain(start, start + 50, MotionEvent.ACTION_UP, 80, 90, 0);
+                recognizer.accept(down);
+                recognizer.accept(up);
+                down.recycle();
+                up.recycle();
+            }
+            require(events.equals(Arrays.asList("BACK.FIRE")), "Double Back leaked a click " + events);
+            recognizer.cancel();
+            return null;
+        });
+        passed("legacy binding migration and double Back without an initial click");
+    }
+
     private void checkGestureBindings() throws Exception {
+        checkGestureModel();
         tapPhoneControl("设置");
-        scrollToSetting("恢复默认");
+        scrollToSetting(GYRO_SWITCH);
+        AccessibilityNodeInfo mode = findNode(0, GYRO_SWITCH);
+        if (mode.isChecked()) require(mode.performAction(AccessibilityNodeInfo.ACTION_CLICK), "Select touchpad");
+        scrollToSetting("恢复当前模式默认设置");
         if ("restore".equals(bindingPhase)) {
-            awaitNode(0, "切换到右工作区 · 三指右滑");
-            require(findNode(0, "恢复默认").performAction(AccessibilityNodeInfo.ACTION_CLICK), "Reset was not clickable");
-            await("persisted gesture overrides cleared",
-                    () -> getTargetContext().getSharedPreferences("touchpad-gestures", Context.MODE_PRIVATE)
-                            .getAll().isEmpty());
+            awaitNode(0, "三指右滑 · 切换到右工作区");
+            tapPhoneControl("恢复当前模式默认设置");
+            awaitNode(0, "三指右滑 · 切换到左工作区");
             passed("gesture bindings persisted after process restart and restored defaults");
             tapPhoneControl("返回触控板");
             checkInteractiveWorkspaces();
             return;
         }
-        require(findNode(0, "恢复默认").performAction(AccessibilityNodeInfo.ACTION_CLICK), "Reset was not clickable");
-        scrollToSetting("拖动 · 单指轻点后按住");
-        Rect behavior = awaitNode(0, "打开工作区");
-        Rect selector = awaitNode(0, "打开工作区 · 三指上滑");
-        require(behavior.right <= selector.left && !findNode(0, "打开工作区").isClickable(),
-                "Behavior label should be outside the gesture selector");
-        tapPhoneControl("打开工作区 · 三指上滑");
-        Rect option = awaitNode(0, "双指轻点");
-        require(option.left >= selector.left && option.right <= selector.right,
-                "Gesture list extended outside the selector column");
-        tapPhoneControl("双指轻点");
-        awaitNode(0, "手势已被绑定");
-        tapPhoneControl("知道了");
-        awaitNode(0, "打开工作区 · 三指上滑");
-        passed("conflicting gesture rejected without changing the binding");
-        bindGesture("打开工作区 · 三指上滑", "三指轻点", "打开工作区 · 三指轻点");
-        bindGesture("滚动 · 双指上下滑", "三指上滑", "滚动 · 三指上滑");
-        bindGesture("关闭当前工作区 · 未绑定", "双指上下滑", "关闭当前工作区 · 双指上下滑");
-        bindGesture("返回 · 双指轻点", "三指下滑", "返回 · 三指下滑");
-        bindGesture("切换到左工作区 · 三指右滑", "双指轻点", "切换到左工作区 · 双指轻点");
-        bindGesture("切换到右工作区 · 三指左滑", "三指右滑", "切换到右工作区 · 三指右滑");
-        bindGesture("切换到左工作区 · 双指轻点", "三指左滑", "切换到左工作区 · 三指左滑");
-        bindGesture("拖动 · 单指轻点后按住", "双指左右滑", "拖动 · 双指左右滑");
+        tapPhoneControl("恢复当前模式默认设置");
+        bindGesture("三指轻点 · 无操作", "工作区 · 打开工作区", "三指轻点 · 打开工作区");
+        awaitNode(0, "三指上滑 · 打开工作区");
+        passed("two gestures can share one action");
+        tapPhoneControl("三指上滑 · 打开工作区");
+        tapPhoneControl("基础 · 滚动");
+        tapPhoneControl("确定");
+        awaitNode(0, "三指下滑 · 纵向滚动");
+        tapPhoneControl("三指下滑 · 纵向滚动");
+        tapPhoneControl("导航 · 返回");
+        tapPhoneControl("取消");
+        awaitNode(0, "三指下滑 · 纵向滚动");
+        passed("cancelling a split preserves the paired axis");
+        bindGesture("三指左滑 · 切换到右工作区", "工作区 · 切换到左工作区", "三指左滑 · 切换到左工作区");
+        bindGesture("三指右滑 · 切换到左工作区", "工作区 · 切换到右工作区", "三指右滑 · 切换到右工作区");
+        scrollToSetting("双指滑动 · 滚动");
+        tapPhoneControl("双指滑动 · 滚动");
+        scrollToSetting("双指上下滑 · 纵向滚动");
+        tapPhoneControl("双指上下滑 · 纵向滚动");
+        tapPhoneControl("工作区 · 关闭当前工作区");
+        tapPhoneControl("确定");
+        scrollToSetting("双指左右滑 · 横向滚动");
+        tapPhoneControl("双指左右滑 · 横向滚动");
+        tapPhoneControl("基础 · 拖动");
+        tapPhoneControl("确定");
+        awaitNode(0, "双指左右滑 · 拖动");
         shell("rm -f /data/local/tmp/xrdesk-settings-captured");
         sendStatus(Activity.RESULT_OK, bundle("XRDESK_BINDINGS_CAPTURE\n"));
         await("gesture bindings screenshot", () ->
@@ -1938,14 +2045,14 @@ public final class WorkspaceChecks extends Instrumentation {
         swipe(3, 0, -210);
         awaitNode(glasses, "XR scroll moved");
         passed("three-finger upward scroll");
-        swipe(3, 0, 190);
+        tapBackOnPhone();
         awaitNode(glasses, "Home XR Alpha");
-        passed("three-finger downward Back");
+        passed("two-finger Back with custom scrolling");
         tapThreeFingers();
-        await("three-finger tap opens drawer", this::drawerVisible);
-        swipe(3, 0, 190);
-        await("three-finger downward swipe collapses drawer without closing the task", () -> !drawerVisible()
-                && findNode(glasses, "Home XR Alpha") != null);
+        await("three-finger tap opens drawer", () -> drawerVisible() && onMain(() -> !session.isTransitioning()));
+        tapBackOnPhone();
+        await("two-finger Back collapses drawer without closing the task", () -> !drawerVisible()
+                && onMain(() -> !session.isTransitioning()) && findNode(glasses, "Home XR Alpha") != null);
         tapThreeFingers();
         await("drawer reopens", this::drawerVisible);
         launchFromGrid("XR Bravo");
@@ -1978,14 +2085,56 @@ public final class WorkspaceChecks extends Instrumentation {
         AccessibilityNodeInfo toggle = findNode(0, GYRO_SWITCH);
         if ("restore".equals(gyroPhase)) {
             require(toggle.isChecked(), "Phone gyro mode lost after restart");
-            scrollToSetting("打开工作区 · 三指上滑");
+            scrollToSetting("三指上滑 · 打开工作区");
             scrollToSetting("陀螺仪模式");
             tapPhoneControl("陀螺仪模式");
-            scrollToSetting("打开工作区 · 三指轻点");
+            scrollToSetting("三指轻点 · 打开工作区");
             tapPhoneControl("返回触控板");
             awaitNode(0, "复位");
             injectPhonePose(0, 0);
             launchFromGrid("XR Alpha");
+            SystemClock.sleep(650);
+            automation.waitForIdle(450, 4000);
+            Rect target = awaitNode(glasses, "Home XR Alpha");
+            cursor(target.centerX(), target.centerY());
+            phoneOrigin(0, 0);
+            // Feed the phone window directly. UiAutomation waits for window
+            // transactions between taps, distorting the double-tap interval.
+            thumbTap(42);
+            SystemClock.sleep(65);
+            pointerX += 30;
+            thumbTap(115);
+            awaitNode(glasses, "Thumb double tap");
+            require(findNode(glasses, "Enter detail").performAction(AccessibilityNodeInfo.ACTION_CLICK),
+                    "Unable to open scroll fixture");
+            awaitNode(glasses, "Detail XR Alpha");
+            SystemClock.sleep(650);
+            automation.waitForIdle(450, 4000);
+            Rect seek = awaitNode(glasses, "XR progress");
+            cursor(seek.left + seek.width() / 4, seek.centerY());
+            PointF held = phoneCursor();
+            swipe(1, 145, 15);
+            await("thumb scroll locks horizontal axis", () -> progress() > 55);
+            SystemClock.sleep(350);
+            require(held.equals(phoneCursor()) && progress() > 55, "Scroll moved the pointer or clicked the start position");
+            cursor(seek.left + seek.width() * 3 / 4, seek.centerY());
+            phoneOrigin(0, 0);
+            begin(2);
+            SystemClock.sleep(560);
+            injectPhonePose(-8, 0);
+            await("held gyro drag follows the phone", () -> progress() < 30);
+            send(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 0, 0);
+            send(MotionEvent.ACTION_UP, 1, 0, 0);
+            injectPhonePose(0, 0);
+            SystemClock.sleep(650);
+            Rect scroll = awaitNode(glasses, "XR scroll list");
+            cursor(scroll.centerX(), scroll.centerY());
+            swipe(1, 18, -170);
+            awaitNode(glasses, "XR scroll moved");
+            phoneOrigin(0, 0);
+            thumbTap(580);
+            awaitNode(glasses, "Home XR Alpha");
+            passed("instant thumb taps, horizontal and vertical scrolling, hold to go back");
             tapThreeFingers();
             await("gyro profile opens drawer using three-finger tap", this::drawerVisible);
             swipe(3, 0, 190);
@@ -2019,10 +2168,9 @@ public final class WorkspaceChecks extends Instrumentation {
         }
         scrollToSetting("陀螺仪模式");
         tapPhoneControl("陀螺仪模式");
-        scrollToSetting("恢复默认");
-        require(findNode(0, "恢复默认").performAction(AccessibilityNodeInfo.ACTION_CLICK), "Gyro profile reset was not clickable");
-        bindGesture("打开工作区 · 三指上滑", "三指轻点", "打开工作区 · 三指轻点");
-        captureGyroSettings();
+        scrollToSetting("恢复当前模式默认设置");
+        require(findNode(0, "恢复当前模式默认设置").performAction(AccessibilityNodeInfo.ACTION_CLICK), "Gyro profile reset was not clickable");
+        bindGesture("三指轻点 · 光标复位", "工作区 · 打开工作区", "三指轻点 · 打开工作区");
         tapPhoneControl("返回触控板");
         awaitNode(0, "复位");
 
@@ -2032,6 +2180,22 @@ public final class WorkspaceChecks extends Instrumentation {
         float centerY = size.y / 2f;
         injectPhonePose(0, 0);
         await("first phone pose establishes center", () -> nearCenter(phoneCursor(), centerX, centerY));
+        headCommand("gyro_pose --ef yaw 0 --ef pitch 0 --ef roll 55");
+        SystemClock.sleep(600);
+        require(nearCenter(phoneCursor(), centerX, centerY), "Twisting around the long axis moved the ray");
+        injectPhonePose(0, -22);
+        await("raising the top edge moves straight up", () ->
+                phoneCursor().y < centerY - 120 && Math.abs(phoneCursor().x - centerX) < 1);
+        headCommand("gyro_pose --ef yaw 0 --ef pitch -22 --ef roll 45");
+        tapPhoneControl("复位");
+        await("centered with rolled grip", () -> nearCenter(phoneCursor(), centerX, centerY));
+        headCommand("gyro_pose --ef yaw 0 --ef pitch -38 --ef roll 45");
+        await("raising the top edge after rolled calibration stays vertical", () ->
+                phoneCursor().y < centerY - 90 && Math.abs(phoneCursor().x - centerX) < 1);
+        injectPhonePose(0, 0);
+        tapPhoneControl("复位");
+        await("flat origin restored", () -> nearCenter(phoneCursor(), centerX, centerY));
+        passed("top-edge ray ignores wrist roll and raises vertically from flat and tilted origins");
         injectPhonePose(18, 0);
         await("positive phone yaw moves right", () -> phoneCursor().x > centerX + 200);
         PointF right = phoneCursor();
@@ -2052,6 +2216,25 @@ public final class WorkspaceChecks extends Instrumentation {
         SystemClock.sleep(650);
         require(nearCenter(phoneCursor(), centerX, centerY), "Stationary phone drifted after recenter");
         passed("phone recentered to " + phoneCursor() + " at the current +16 degree pitch and held there");
+
+        tapPhoneControl("设置");
+        scrollToSetting(GYRO_SWITCH);
+        scrollToSetting("复位陀螺仪");
+        awaitNode(0, "已居中");
+        injectPhonePose(18, 6);
+        SystemClock.sleep(800);
+        require(findNode(0, "已居中") == null, "Radar did not move with phone pose");
+        require(nearCenter(phoneCursor(), centerX, centerY), "Preview moved the glasses cursor");
+        captureGyroSettings();
+        tapPhoneControl("复位陀螺仪");
+        awaitNode(0, "已居中");
+        tapPhoneControl("返回触控板");
+        injectPhonePose(18, 6);
+        SystemClock.sleep(650);
+        require(nearCenter(phoneCursor(), centerX, centerY), "Settings reset lost on return");
+        injectPhonePose(0, 6);
+        await("turning left from new origin moves cursor left", () -> phoneCursor().x < centerX - 200);
+        passed("settings radar previews motion and resets the active pointer origin");
     }
 
     private void captureGyroSettings() throws Exception {
@@ -2375,6 +2558,23 @@ public final class WorkspaceChecks extends Instrumentation {
                     i + 1, dx, dy);
         }
         send(MotionEvent.ACTION_UP, 1, dx, dy);
+    }
+
+    private void thumbTap(int duration) throws Exception {
+        long start = SystemClock.uptimeMillis();
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            if (action == MotionEvent.ACTION_UP) SystemClock.sleep(duration);
+            onMain(() -> {
+                MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(),
+                        action, pointerX, pointerY, 0);
+                try {
+                    require(session.controls.dispatchTouchEvent(event), "Thumb tap not handled");
+                } finally {
+                    event.recycle();
+                }
+                return null;
+            });
+        }
     }
 
     private void tapPhone() {

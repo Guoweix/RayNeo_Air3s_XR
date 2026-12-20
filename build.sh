@@ -65,6 +65,7 @@ echo "[2/7] aapt2 link (manifest + res -> base.apk, R.java)"
     -o "$OUT/base.apk" \
     -I "$AJAR" \
     --manifest "$DESK/AndroidManifest.xml" \
+    -A "$DESK/assets" \
     --java "$OUT/gen" \
     "$OUT/res.zip"
 

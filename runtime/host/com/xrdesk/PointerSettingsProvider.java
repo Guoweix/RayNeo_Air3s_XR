@@ -11,9 +11,11 @@ import android.os.Bundle;
 /** The runtime process is the only writer. Old per-app timestamps are used once per client. */
 public final class PointerSettingsProvider extends ContentProvider {
     private SharedPreferences store;
+    static volatile boolean magneticEnabled;
 
     @Override public boolean onCreate() {
         store = getContext().getSharedPreferences("global-pointer", Context.MODE_PRIVATE);
+        magneticEnabled = store.getBoolean("head-magnetic", true);
         return true;
     }
 
@@ -22,6 +24,17 @@ public final class PointerSettingsProvider extends ContentProvider {
         if (!RuntimeClient.DESK.equals(caller) && !RuntimeClient.BROWSER.equals(caller)) {
             throw new SecurityException();
         }
+        if ("head".equals(method)) {
+            if ("enable".equals(arg)) {
+                magneticEnabled = values.getBoolean("enabled");
+                store.edit().putBoolean("head-magnetic", magneticEnabled).apply();
+            }
+            Bundle result = new Bundle();
+            result.putBoolean("enabled", magneticEnabled);
+            result.putString("status", HeadPoseBridge.INSTANCE.tracking(arg));
+            return result;
+        }
+        if (method.startsWith("gestures.")) return gestures(method, "gyro".equals(arg), values);
         SharedPreferences.Editor edit = store.edit();
         boolean changed = false;
         if ("import".equals(method) && !store.getBoolean(caller, false)) {
@@ -45,6 +58,37 @@ public final class PointerSettingsProvider extends ContentProvider {
         result.putBoolean(InputSettings.GYRO, store.getBoolean(InputSettings.GYRO, false));
         result.putInt(InputSettings.SPEED, store.getInt(InputSettings.SPEED, 4));
         return result;
+    }
+
+    private Bundle gestures(String method, boolean gyro, Bundle args) {
+        String name = gyro ? "gyro-gestures" : "touchpad-gestures";
+        SharedPreferences prefs = getContext().getSharedPreferences(name + "-v2", Context.MODE_PRIVATE);
+        GestureBindings profile = new GestureBindings(gyro);
+        boolean migrate = prefs.getInt("version", 0) < 2;
+        if (!"gestures.defaults".equals(method)) {
+            if (migrate) profile.migrate(getContext().getSharedPreferences(name, Context.MODE_PRIVATE));
+            else for (GestureBindings.Gesture g : profile.map.keySet()) {
+                String value = prefs.getString(g.name(), null);
+                if (value == null) continue;
+                try {
+                    GestureBindings.Action a = GestureBindings.Action.valueOf(value);
+                    if (g.accepts(gyro, a)) profile.map.put(g, a);
+                } catch (IllegalArgumentException ignored) { /* Keep this gesture's default. */ }
+            }
+        }
+        if ("gestures.bind".equals(method)) {
+            profile.set(GestureBindings.Gesture.valueOf(args.getString("gesture")),
+                    GestureBindings.Action.valueOf(args.getString("action")), args.getBoolean("pair"));
+        } else if (!"gestures.read".equals(method) && !"gestures.defaults".equals(method)) {
+            throw new IllegalArgumentException(method);
+        }
+        if (migrate || !"gestures.read".equals(method)) {
+            SharedPreferences.Editor edit = prefs.edit().clear().putInt("version", 2);
+            profile.map.forEach((g, a) -> edit.putString(g.name(), a.name()));
+            edit.apply();
+            if (!"gestures.read".equals(method)) getContext().getContentResolver().notifyChange(GestureBindings.URI, null);
+        }
+        return profile.snapshot();
     }
 
     private void put(SharedPreferences.Editor edit, String key, Bundle values) {
