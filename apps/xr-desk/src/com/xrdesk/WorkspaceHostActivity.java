@@ -15,6 +15,11 @@ public final class WorkspaceHostActivity extends Activity {
     @Override
     protected void onPostResume() {
         super.onPostResume();
+        // A removed display can leave the empty container behind its child on the phone.
+        if (getDisplay() != null && getDisplay().getDisplayId() == android.view.Display.DEFAULT_DISPLAY) {
+            finish();
+            return;
+        }
         WorkspaceSession.get(this).resumeHost(this);
     }
 

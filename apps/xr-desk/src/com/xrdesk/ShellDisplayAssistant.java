@@ -23,14 +23,86 @@ final class ShellDisplayAssistant extends IDisplayAssistant.Stub {
     private static final int FLAGS = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
             | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
             | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            | TRUSTED_DISPLAY | DESTROY_CONTENT_ON_REMOVAL;
+            | TRUSTED_DISPLAY;
 
     private final int deskUid;
+    private final int userId;
     private volatile int browserUid = -1;
     private final Map<Integer, DisplayLease> displays = new HashMap<>();
     private DisplayManager manager;
 
-    ShellDisplayAssistant(int deskUid) { this.deskUid = deskUid; }
+    ShellDisplayAssistant(int deskUid, int userId) {
+        this.deskUid = deskUid;
+        this.userId = userId;
+    }
+
+    @Override public int reuseTask(String entry, int preferredTask, int displayId) {
+        if (Binder.getCallingUid() != deskUid) throw new SecurityException("Unexpected task caller");
+        if (displayId <= 0) return -1;
+        synchronized (this) {
+            DisplayLease lease = displays.get(displayId);
+            if (lease != null && lease.uid != deskUid) return -1;
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            return ShellWorkspaceTasks.reuse(entry, preferredTask, displayId, userId);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            Log.w(TAG, "Could not reuse Android task for " + entry, unavailable);
+            return -1;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    @Override public android.os.Bundle workspaceTasks(int displayId) {
+        if (Binder.getCallingUid() != deskUid) throw new SecurityException("Unexpected task caller");
+        if (displayId <= 0) return null;
+        synchronized (this) {
+            DisplayLease lease = displays.get(displayId);
+            if (lease != null && lease.uid != deskUid) return null;
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            return ShellWorkspaceTasks.snapshot(displayId, userId);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            Log.w(TAG, "Cannot inspect workspace tasks", unavailable);
+            return null;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    @Override public IBinder prepareLaunch(int displayId, String entry) {
+        if (Binder.getCallingUid() != deskUid) throw new SecurityException("Unexpected task caller");
+        if (displayId <= 0 || entry == null) return null;
+        long identity = Binder.clearCallingIdentity();
+        try {
+            return ShellWorkspaceTasks.prepare(displayId, entry);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            Log.w(TAG, "Cannot track workspace launch", unavailable);
+            return null;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    @Override public boolean closeLaunchedTask(int displayId, int taskId, String entry, IBinder cookie) {
+        if (Binder.getCallingUid() != deskUid) throw new SecurityException("Unexpected task caller");
+        if (displayId <= 0) return false;
+        synchronized (this) {
+            DisplayLease lease = displays.get(displayId);
+            if (lease != null && lease.uid != deskUid) return false;
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            return ShellWorkspaceTasks.closeLaunched(displayId, userId, taskId, entry, cookie);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            Log.w(TAG, "Cannot close workspace task " + taskId, unavailable);
+            return false;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
 
     void setBrowserUid(int uid) { browserUid = uid; }
 
@@ -79,17 +151,20 @@ final class ShellDisplayAssistant extends IDisplayAssistant.Stub {
 
     private VirtualDisplay createVirtualDisplay(boolean stereo, int width, Surface surface) {
         String name = CompositedDisplay.name(stereo);
+        // Android returns tasks from the public Desk display to the phone on removal.
+        // Only the dedicated stereo browser output can discard its contents.
+        int flags = stereo ? FLAGS | DESTROY_CONTENT_ON_REMOVAL : FLAGS;
         if (Build.VERSION.SDK_INT >= 34) {
             // Supply the content-only configuration directly. The convenience overload
             // looks up a display to mirror through the caller's Activity context.
             VirtualDisplayConfig config = new VirtualDisplayConfig.Builder(
                     name, width, RuntimeStereoOutput.EYE_HEIGHT, 160)
-                    .setFlags(FLAGS)
+                    .setFlags(flags)
                     .setSurface(surface)
                     .build();
             return manager.createVirtualDisplay(config);
         }
-        return manager.createVirtualDisplay(name, width, RuntimeStereoOutput.EYE_HEIGHT, 160, surface, FLAGS);
+        return manager.createVirtualDisplay(name, width, RuntimeStereoOutput.EYE_HEIGHT, 160, surface, flags);
     }
 
     @Override public synchronized void releaseDisplay(int displayId) {

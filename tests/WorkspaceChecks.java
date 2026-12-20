@@ -107,8 +107,14 @@ public final class WorkspaceChecks extends Instrumentation {
             shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd start");
             await("drawer on secondary display", this::drawerVisible);
             if (fixedSbs) {
-                checkPhoneSettings();
-                checkFixedSbs(outputDisplay);
+                if (backHelperOnly) {
+                    glasses = compositorInput("mono");
+                    require(glasses > 0, "Desk virtual display missing");
+                    checkBackHelper();
+                } else {
+                    checkPhoneSettings();
+                    checkFixedSbs(outputDisplay);
+                }
                 finish(Activity.RESULT_OK, bundle("\nXR Desk emulator checks passed.\n"));
                 return;
             }
@@ -256,6 +262,10 @@ public final class WorkspaceChecks extends Instrumentation {
             passed("real task closure and main-display isolation");
 
             checkIndependentWorkspace();
+            // Android moves surviving third-party tasks to the phone when the display disappears.
+            // End this fixture after verifying ownership so the next case starts with Desk alone.
+            shell("am force-stop " + PREFIX + "escape");
+            awaitNode(0, "XR 触控板");
 
             sendStatus(Activity.RESULT_OK, bundle("XRDESK_REPLUG_REMOVE\n"));
             await("synthetic unplug", () -> secondaryDisplay() == Display.INVALID_DISPLAY);
@@ -1831,9 +1841,44 @@ public final class WorkspaceChecks extends Instrumentation {
 
     private void checkBackHelper() throws Exception {
         startShellHelper();
+        shell("am force-stop " + PREFIX + "escape");
+        awaitNode(glasses, "应用");
+        automation.waitForIdle(500, 4000);
+        launchFromGrid("XR Escape");
+        await("Desk-owned independent task", () -> onMain(() -> session.current() != null
+                && session.current().independent && session.current().deskCreated));
+        int created = activeTask("escape");
+        tapPhoneControl("打开桌面");
+        await("drawer for Desk-created app", this::drawerVisible);
+        click(glasses, "打开工作区 XR Escape");
+        await("same Desk-created independent task", () -> !drawerVisible()
+                && onMain(() -> session.current().taskId == created && !session.isTransitioning()));
+        tapPhoneControl("打开桌面");
+        await("drawer after reopening independent task", this::drawerVisible);
+        click(glasses, "关闭 XR Escape");
+        await("Desk-created task and card gone", () -> order().isEmpty() && !taskOnDisplay(created, glasses));
+        passed("closing a Desk-created independent task removed its Android task");
+        int borrowed = launchPhoneFixture("escape", "XR Escape", false);
+        launchFromGrid("XR Escape");
+        require(activeTask("escape") == borrowed, "Desk replaced an existing singleTask");
+        tapPhoneControl("打开桌面");
+        await("drawer for phone-created app", this::drawerVisible);
+        click(glasses, "移出工作区 XR Escape");
+        await("borrowed singleTask card removed", () -> order().isEmpty());
+        require(taskOnDisplay(borrowed, glasses), "Desk closed the phone-created task");
+        shell("am force-stop " + PREFIX + "escape");
+        passed("the same entry launched on the phone retained its original task");
+        shell("am force-stop " + PREFIX + "alpha");
+        int original = launchPhoneAlpha(true);
         launchFromGrid("XR Alpha");
-        click(glasses, "Enter detail");
+        require(activeTask("alpha") == original, "Desk created a second task for an existing app");
         awaitNode(glasses, "Detail XR Alpha");
+        tapPhoneControl("打开桌面");
+        await("drawer after task transfer", this::drawerVisible);
+        launchFromGrid("XR Alpha");
+        require(activeTask("alpha") == original, "Reopening the app replaced its task");
+        awaitNode(glasses, "Detail XR Alpha");
+        passed("existing phone task and its detail page survived migration and reactivation");
 
         phoneOrigin(0, 0);
         begin(2);
@@ -1843,6 +1888,34 @@ public final class WorkspaceChecks extends Instrumentation {
                 findNode(glasses, "Home XR Alpha") != null && findNode(glasses, "Detail XR Alpha") == null);
         require(findNode(0, "XR 触控板") != null, "Back displaced the phone touchpad");
         passed("two-finger Back routed through the shell helper to the glasses");
+        tapPhoneControl("打开桌面");
+        await("drawer before removing borrowed task", this::drawerVisible);
+        click(glasses, "移出工作区 XR Alpha");
+        await("remove migrated card", () -> order().isEmpty());
+        require(taskOnDisplay(original, glasses), "Removing a migrated card destroyed its task");
+        passed("removing a migrated workspace preserved the original Android task");
+        // Simulate two document tasks created outside the Desk launcher.
+        String start = "am start -W --display " + glasses + " -f 0x18080000 -n "
+                + PREFIX + "alpha/com.xrdesk.fixture.FixtureActivity -d content://fixture/";
+        shell(start + "one");
+        awaitNode(glasses, "Home XR Alpha");
+        shell(start + "two --ez detail true");
+        awaitNode(glasses, "Detail XR Alpha");
+        swipe(3, 0, -300);
+        await("two discovered tasks, ignoring the removed original", () -> drawerVisible()
+                && onMain(() -> session.snapshot().size() == 2 && session.snapshot().stream()
+                        .allMatch(item -> item.independent && item.taskId >= 0 && item.taskId != original)));
+        ArrayList<WorkspaceSession.Workspace> documents = onMain(session::snapshot);
+        require(documents.get(0).taskId != documents.get(1).taskId, "Duplicate task card");
+        for (WorkspaceSession.Workspace document : documents) {
+            await("ready to resume document", () -> onMain(() -> !session.isTransitioning()));
+            onMain(() -> { session.activate(document); return null; });
+            await("document restored by ID", () -> onMain(() -> !session.isDrawerVisible()
+                    && !session.isTransitioning() && session.current() == document));
+            tapPhoneControl("打开桌面");
+            await("drawer after document", this::drawerVisible);
+        }
+        passed("swipe discovered both document tasks and restored each by ID without reviving hidden task");
 
         onMain(() -> {
             session.controls.finishAndRemoveTask();
@@ -1851,6 +1924,11 @@ public final class WorkspaceChecks extends Instrumentation {
         await("Back helper exits when XR Desk is closed", () -> shell("pidof xrdesk-back").trim().isEmpty());
         require(onMain(() -> XrInputService.get() != null), "The app process did not survive the activity close");
         passed("closing the XR Desk task stops its Back helper");
+        if (fixedSbs) {
+            await("migrated task returned to phone", () -> taskOnDisplay(original, 0));
+            passed("fixed SBS release preserved the borrowed task on the phone");
+        }
+        shell("am force-stop " + PREFIX + "alpha");
     }
 
     private void checkInteractiveWorkspaces() throws Exception {
@@ -1927,13 +2005,25 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private int launchPhoneAlpha() throws Exception {
+        return launchPhoneAlpha(false);
+    }
+
+    private int launchPhoneAlpha(boolean detail) throws Exception {
+        return launchPhoneFixture("alpha", "XR Alpha", detail);
+    }
+
+    private int launchPhoneFixture(String fixture, String label, boolean detail) throws Exception {
         shell("am start -W --display 0 -n " + PREFIX
-                + "alpha/com.xrdesk.fixture.FixtureActivity");
+                + fixture + "/com.xrdesk.fixture.FixtureActivity");
         String activity = shell("dumpsys activity activities");
         Matcher found = Pattern.compile("ActivityRecord\\{[^\\n]*" + Pattern.quote(PREFIX)
-                + "alpha/com.xrdesk.fixture.FixtureActivity t(\\d+)\\}").matcher(displayDump(activity, 0));
+                + fixture + "/com.xrdesk.fixture.FixtureActivity t(\\d+)\\}").matcher(displayDump(activity, 0));
         require(found.find(), "Independent phone task did not launch");
-        awaitNode(0, "Home XR Alpha");
+        awaitNode(0, "Home " + label);
+        if (detail) {
+            tapPhoneControl("Enter detail");
+            awaitNode(0, "Detail " + label);
+        }
         int task = Integer.parseInt(found.group(1));
         shell("am start -W --display 0 -n com.xrdesk/.MainActivity");
         awaitNode(0, "XR 触控板");

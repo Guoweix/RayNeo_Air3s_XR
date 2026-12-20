@@ -60,7 +60,7 @@ public final class ShellBackServer extends Binder {
             AttributionSource shell = new AttributionSource.Builder(Process.myUid())
                     .setPackageName("com.android.shell").build();
             ShellBackServer server = new ShellBackServer(info.applicationInfo.uid);
-            ShellDisplayAssistant displayAssistant = new ShellDisplayAssistant(info.applicationInfo.uid);
+            ShellDisplayAssistant displayAssistant = new ShellDisplayAssistant(info.applicationInfo.uid, user);
             Method providerCall = Class.forName("android.content.IContentProvider")
                     .getMethod("call", AttributionSource.class, String.class, String.class, String.class, Bundle.class);
             Bundle peers = (Bundle) providerCall.invoke(provider, shell, authority, BackInputBridge.BROWSER_UID, null, null);

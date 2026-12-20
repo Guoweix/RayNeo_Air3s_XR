@@ -66,6 +66,7 @@ if [[ "$BROWSER_ONLY" != true ]]; then
     fixtures=(alpha bravo charlie escape)
     for i in {01..26}; do fixtures+=("overflow$i"); done
     if [[ "${XRDESK_INPUT_ONLY:-false}" == true || "$FIXED_SBS_ONLY" == true ]]; then fixtures=(alpha); fi
+    if [[ "${XRDESK_BACK_HELPER_ONLY:-false}" == true && "$FIXED_SBS_ONLY" == true ]]; then fixtures=(alpha escape); fi
     for fixture in "${fixtures[@]}"; do
         label="XR ${fixture^}"
         if [[ "$fixture" == overflow* ]]; then label="ZZ Test ${fixture#overflow}"; fi

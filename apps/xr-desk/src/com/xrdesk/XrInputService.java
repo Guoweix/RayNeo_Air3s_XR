@@ -106,8 +106,20 @@ public class XrInputService extends AccessibilityService {
         return super.onUnbind(intent);
     }
 
+    private int promptWindow = -1;
+    private String promptPackage;
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && event.getPackageName() != null && event.getClassName() != null) {
+            ComponentName component = new ComponentName(event.getPackageName().toString(),
+                    event.getClassName().toString());
+            if (WorkspaceSession.isLaunchConfirmation(component)) {
+                promptWindow = event.getWindowId();
+                promptPackage = component.getPackageName();
+            }
+        }
         pairingPanel.refresh();
         MainActivity controls = WorkspaceSession.get(this).controls;
         if (controls != null) controls.glassesFocusChanged();
@@ -241,14 +253,29 @@ public class XrInputService extends AccessibilityService {
                 });
     }
 
+    int frontWindowId(int displayId) {
+        AccessibilityWindowInfo window = frontApplicationWindow(displayId);
+        return window == null ? -1 : window.getId();
+    }
+
     boolean isForegroundWindow(int displayId, int windowId) {
         AccessibilityWindowInfo window = frontApplicationWindow(displayId);
         return window != null && window.getId() == windowId;
     }
 
-    boolean tapForegroundConfirmation(int displayId, String expectedPackage, float x, float y) {
+    int confirmationWindow(int displayId, String front, ComponentName ownedTop) {
+        if (front == null) return -1;
+        boolean owned = WorkspaceSession.isLaunchConfirmation(ownedTop)
+                && front.equals(ownedTop.getPackageName());
+        if (!owned && !front.equals(promptPackage)) return -1;
         AccessibilityWindowInfo window = frontApplicationWindow(displayId);
-        if (!expectedPackage.equals(windowPackage(window))) return false;
+        if (window == null || !front.equals(windowPackage(window))) return -1;
+        return owned || window.getId() == promptWindow ? window.getId() : -1;
+    }
+
+    boolean tapForegroundConfirmation(int displayId, int windowId, String expectedPackage, float x, float y) {
+        AccessibilityWindowInfo window = frontApplicationWindow(displayId);
+        if (window == null || window.getId() != windowId || !expectedPackage.equals(windowPackage(window))) return false;
         android.graphics.Region region = new android.graphics.Region();
         window.getRegionInScreen(region);
         if (!region.contains((int) x, (int) y)) return false;

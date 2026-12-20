@@ -13,6 +13,18 @@ public final class BrowserMigrationProvider extends ContentProvider {
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
         if (!RuntimeClient.BROWSER.equals(getCallingPackage())) return null;
+        if ("browserWorkspace".equals(method) && arg != null && extras != null) {
+            int tabs = extras.getInt("tabs");
+            if (tabs < 1 || tabs > 3) return null;
+            boolean active = extras.getBoolean("active");
+            SharedPreferences.Editor update = getContext().getSharedPreferences("xrWorkspace", 0)
+                    .edit().putInt("tabs", tabs).putString("session", arg);
+            if (active) update.putBoolean("hidden", false);
+            update.apply();
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(
+                    () -> WorkspaceSession.browserChanged(active));
+            return Bundle.EMPTY;
+        }
         if ("takeGlassesScreenshot".equals(method)) return takeGlassesScreenshot();
         if (!"browserPreferences".equals(method)) return null;
         SharedPreferences old = getContext().getSharedPreferences("BrowserActivity", Context.MODE_PRIVATE);

@@ -14,6 +14,7 @@ import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
@@ -21,6 +22,8 @@ import android.view.Display;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -42,7 +45,16 @@ final class WorkspaceSession {
         final String pkg;
         final ComponentName entry;
         final Intent launchIntent;
-        final boolean independent;
+        boolean independent;
+        IBinder launchCookie;
+        boolean deskCreated;
+        boolean removableTask() { return !independent || deskCreated; }
+        String browserSession;
+        int tabCount;
+        ComponentName taskBase, taskTop;
+        int verifiedDisplay = Display.INVALID_DISPLAY;
+        long lastActivation;
+        boolean browser() { return browserSession != null; }
         final Uri identity;
         WeakReference<WorkspaceHostActivity> host = new WeakReference<>(null);
         int taskId = -1;
@@ -101,6 +113,10 @@ final class WorkspaceSession {
     private DesktopActivity drawer;
     private Workspace current;
     private Workspace transition;
+    private int lookupGeneration;
+    private final Set<Integer> hiddenTasks = new HashSet<>();
+    private int snapshotGeneration;
+    private long activationOrder;
     private WorkspaceMotion motion;
     private WorkspaceDrag drag;
     private Bitmap lastDrawerFrame;
@@ -121,15 +137,164 @@ final class WorkspaceSession {
         hostComponent = new ComponentName(context, WorkspaceHostActivity.class);
     }
 
+    static void browserChanged(boolean active) {
+        if (instance != null) instance.syncBrowser(active);
+    }
+
+    private android.content.SharedPreferences browserState() {
+        return context.getSharedPreferences("xrWorkspace", 0);
+    }
+
+    private void syncBrowser(boolean active) {
+        android.content.SharedPreferences state = browserState();
+        String session = state.getString("session", null);
+        if (session == null || state.getBoolean("hidden", false)) return;
+        Intent entry = new Intent(RuntimeClient.ENTRY_ACTION).setPackage(RuntimeClient.BROWSER);
+        ComponentName component = entry.resolveActivity(packages);
+        if (component == null || packages.checkSignatures(context.getPackageName(), RuntimeClient.BROWSER)
+                != PackageManager.SIGNATURE_MATCH) return;
+        Workspace card = null;
+        for (Workspace item : order) if (item.browser()) card = item;
+        if (card == null) {
+            card = new Workspace(entry.setComponent(component), true);
+            order.add(Math.min(order.size(), state.getInt("position", order.size())), card);
+        }
+        if (!session.equals(card.browserSession)) card.thumbnail = null;
+        card.browserSession = session;
+        card.tabCount = state.getInt("tabs", 1);
+        if (active) current = card;
+        redraw();
+    }
+
+    private void syncTasks() {
+        int target = displayId;
+        int generation = ++snapshotGeneration;
+        IDisplayAssistant assistant = BackInputBridge.displayAssistant();
+        if (assistant == null || !hasDisplay(target)) return;
+        long deadline = SystemClock.uptimeMillis() + TRANSITION_TIMEOUT;
+        new Thread(() -> {
+            try {
+                Bundle result = assistant.workspaceTasks(target);
+                if (result == null) return;
+                ArrayList<Bundle> rows = result.getParcelableArrayList("tasks");
+                if (rows == null) return;
+                ui.post(() -> {
+                    if (snapshotGeneration != generation || !hasDisplay(target)
+                            || transition != null || SystemClock.uptimeMillis() > deadline) return;
+                    mergeTasks(rows);
+                });
+            } catch (android.os.RemoteException | RuntimeException unavailable) {
+                Log.w(XrInputService.TAG, "Workspace snapshot unavailable", unavailable);
+            }
+        }, "xr-workspaces").start();
+    }
+
+    private void mergeTasks(ArrayList<Bundle> rows) {
+        Set<Integer> present = new HashSet<>();
+        ComponentName home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .resolveActivity(packages);
+        String ime = android.provider.Settings.Secure.getString(context.getContentResolver(),
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+        ComponentName keyboard = ime == null ? null : ComponentName.unflattenFromString(ime);
+        Workspace front = null;
+        boolean changed = false;
+        for (Bundle row : rows) {
+            int id = row.getInt("id");
+            if (!present.add(id) || hiddenTasks.contains(id)) continue;
+            ComponentName base = ComponentName.unflattenFromString(row.getString("base"));
+            ComponentName top = ComponentName.unflattenFromString(row.getString("top"));
+            if (base == null || top == null) continue;
+            Workspace card = null;
+            for (Workspace item : order) if (item.taskId == id) card = item;
+            if (card == null && row.getBinder("cookie") != null) {
+                for (Workspace item : order) {
+                    if (item.taskId < 0 && item.launchCookie == row.getBinder("cookie")) {
+                        card = item;
+                        card.taskId = id;
+                        break;
+                    }
+                }
+            }
+            if (card == null) {
+                String pkg = base.getPackageName();
+                if (RuntimeClient.DESK.equals(pkg) || RuntimeClient.BROWSER.equals(pkg)
+                        || "android".equals(pkg) || "com.android.systemui".equals(pkg)
+                        || (home != null && home.getPackageName().equals(pkg))
+                        || (keyboard != null && keyboard.getPackageName().equals(pkg))
+                        || pkg.endsWith(".permissioncontroller")
+                        || MIUI_START_CONFIRMATION.equals(base)) continue;
+                Intent launcher = packages.getLaunchIntentForPackage(pkg);
+                if (launcher == null) continue;
+                if (packages.queryIntentActivities(new Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg), 0).stream()
+                        .anyMatch(info -> info.activityInfo.name.equals(base.getClassName()))) {
+                    launcher.setComponent(base);
+                }
+                for (Workspace item : order) {
+                    if (item.taskId < 0 && !item.browser() && item.entry.equals(launcher.getComponent())
+                            && (item.launchCookie == null || rows.stream().noneMatch(candidate ->
+                                    candidate.getBinder("cookie") == item.launchCookie))) {
+                        card = item;
+                        break;
+                    }
+                }
+                if (card == null) {
+                    card = new Workspace(launcher, true);
+                    order.add(card);
+                    changed = true;
+                }
+                card.taskId = id;
+            }
+            boolean created = card.launchCookie != null && card.launchCookie == row.getBinder("cookie")
+                    && card.entry.equals(base) && card.pkg.equals(top.getPackageName());
+            if (created != card.deskCreated) {
+                card.deskCreated = created;
+                changed = true;
+            }
+            card.verifiedDisplay = displayId;
+            card.taskBase = base;
+            card.taskTop = top;
+            if (front == null) front = card;
+        }
+        hiddenTasks.retainAll(present);
+        for (Workspace item : new ArrayList<>(order)) {
+            if (!present.contains(item.taskId)) item.verifiedDisplay = Display.INVALID_DISPLAY;
+            if (item.independent && !item.browser() && item.taskId >= 0
+                    && !present.contains(item.taskId)) {
+                removeFromOrder(item);
+                changed = true;
+            }
+        }
+        if (front != null && (current == null || !current.browser()) && current != front) {
+            current = front;
+            front.lastActivation = ++activationOrder;
+            changed = true;
+        }
+        if (changed) {
+            Log.i(XrInputService.TAG, "Synced workspace display=" + displayId + " cards=" + order.size());
+            redraw();
+        }
+    }
+
     void attachDisplay(int id) {
         if (displayId != id) {
             stop();
             displayId = id;
+            syncBrowser(false);
         }
         reconcile();
     }
 
     void stop() {
+        clearConfirmation();
+        snapshotGeneration++;
+        hiddenTasks.clear();
+        for (Workspace card : order) {
+            card.verifiedDisplay = Display.INVALID_DISPLAY;
+            card.launchCookie = null;
+            card.deskCreated = false;
+        }
+        lookupGeneration++;
         clearMotionAndPreviews();
         transition = null;
         pendingEntry = null;
@@ -163,20 +328,75 @@ final class WorkspaceSession {
         return transition != null || motion != null;
     }
 
-    boolean tapLaunchConfirmation(int targetDisplay, float x, float y) {
-        if (transition == null || !launchInProgress || motion != null || !hasDisplay(targetDisplay)) {
-            return false;
-        }
-        OwnedTask owned = ownedOnDisplay(transition);
-        XrInputService service = XrInputService.get();
-        ComponentName top = owned == null ? null : owned.info.topActivity;
-        if (service == null || top == null) return false;
+    static boolean isLaunchConfirmation(ComponentName top) {
+        if (top == null) return false;
         String pkg = top.getPackageName();
-        boolean permissionDialog = ANDROID_PERMISSION_CONFIRMATION.equals(top.getClassName())
+        return MIUI_START_CONFIRMATION.equals(top)
+                || (ANDROID_PERMISSION_CONFIRMATION.equals(top.getClassName())
                 && ("com.android.permissioncontroller".equals(pkg)
-                    || "com.google.android.permissioncontroller".equals(pkg));
-        if (!MIUI_START_CONFIRMATION.equals(top) && !permissionDialog) return false;
-        return service.tapForegroundConfirmation(targetDisplay, pkg, x, y);
+                || "com.google.android.permissioncontroller".equals(pkg)));
+    }
+
+    private int checkedWindow = -1;
+    private int confirmationWindow = -1;
+    private String confirmationPackage;
+
+    boolean waitingForConfirmation() {
+        return transition != null && confirmationWindow >= 0;
+    }
+
+    boolean tapLaunchConfirmation(int targetDisplay, float x, float y) {
+        XrInputService service = XrInputService.get();
+        return waitingForConfirmation() && hasDisplay(targetDisplay) && service != null
+                && service.tapForegroundConfirmation(targetDisplay, confirmationWindow, confirmationPackage, x, y);
+    }
+
+    private void clearConfirmation() {
+        checkedWindow = -1;
+        confirmationWindow = -1;
+        confirmationPackage = null;
+    }
+
+    private void showConfirmation(int window, String pkg) {
+        if (confirmationWindow == window) return;
+        confirmationWindow = window;
+        confirmationPackage = pkg;
+        finishMotion(motion);
+        if (controls != null) controls.freezeCompositedDesk(false);
+        Log.i(XrInputService.TAG, "Launch confirmation visible display=" + displayId
+                + " window=" + window + " package=" + pkg);
+    }
+
+    // Reused HyperOS dialogs can resume without a new accessibility activity event.
+    // Check the actual component once per candidate window, never just its package.
+    private void verifyPromptTask(Workspace workspace, XrInputService service, String front) {
+        if (!MIUI_START_CONFIRMATION.getPackageName().equals(front)
+                && !"com.android.permissioncontroller".equals(front)
+                && !"com.google.android.permissioncontroller".equals(front)) return;
+        IDisplayAssistant assistant = BackInputBridge.displayAssistant();
+        if (assistant == null) return;
+        int target = displayId;
+        int window = service.frontWindowId(target);
+        if (window < 0 || checkedWindow == window) return;
+        checkedWindow = window;
+        new Thread(() -> {
+            try {
+                Bundle result = assistant.workspaceTasks(target);
+                ArrayList<Bundle> rows = result == null ? null : result.getParcelableArrayList("tasks");
+                if (rows == null || rows.isEmpty()) return;
+                ComponentName top = ComponentName.unflattenFromString(rows.get(0).getString("top"));
+                if (!isLaunchConfirmation(top) || !front.equals(top.getPackageName())) return;
+                ui.post(() -> {
+                    if (transition == workspace && hasDisplay(target) && service == XrInputService.get()
+                            && service.isForegroundWindow(target, window)
+                            && front.equals(service.frontApplicationPackage(target))) {
+                        showConfirmation(window, front);
+                    }
+                });
+            } catch (android.os.RemoteException | RuntimeException unavailable) {
+                Log.w(XrInputService.TAG, "Cannot inspect system prompt", unavailable);
+            }
+        }, "xr-confirmation").start();
     }
 
     ArrayList<Workspace> snapshot() {
@@ -202,6 +422,7 @@ final class WorkspaceSession {
     boolean drawerResumed(DesktopActivity activity) {
         drawer = activity;
         reconcile();
+        syncTasks();
         redraw();
         if (controls != null) controls.showCompositedDesk(activity);
         WorkspaceMotion overlay = motion;
@@ -236,6 +457,7 @@ final class WorkspaceSession {
         if (!hasDisplay(displayId) || isTransitioning()) return;
         reconcile();
         if (drawer != null) {
+            syncTasks();
             redraw();
             if (controls != null) controls.showCompositedDesk(drawer);
             return;
@@ -324,13 +546,15 @@ final class WorkspaceSession {
             return;
         }
         ComponentName component = entry.getComponent();
-        String pkg = component.getPackageName();
         reconcile();
+        Workspace recent = null;
         for (Workspace workspace : order) {
-            if (workspace.entry.equals(component)) {
-                activate(workspace);
-                return;
-            }
+            if (workspace.entry.equals(component) && (recent == null
+                    || workspace.lastActivation > recent.lastActivation)) recent = workspace;
+        }
+        if (recent != null) {
+            activate(recent);
+            return;
         }
 
         ActivityInfo info = resolveEntry(entry);
@@ -344,8 +568,82 @@ final class WorkspaceSession {
             workspace.cardBounds = drawer.nextThumbnailBounds(order.size());
             rememberDrawer(drawer);
         }
+        openWorkspace(workspace, true);
+    }
+
+    private void openWorkspace(Workspace workspace, boolean opening) {
+        snapshotGeneration++;
+        IDisplayAssistant assistant = BackInputBridge.displayAssistant();
+        if (assistant == null && workspace.taskId >= 0 && workspace.verifiedDisplay == displayId) {
+            bringTaskForward(workspace, opening);
+            return;
+        }
+        if (assistant == null) {
+            launchEntry(workspace, opening);
+            return;
+        }
+        int target = displayId;
+        int preferred = workspace.taskId;
+        int generation = ++lookupGeneration;
+        transition = workspace;
+        launchInProgress = opening;
+        note = "";
+        Runnable timeout = () -> {
+            if (generation == lookupGeneration && transition == workspace) {
+                lookupGeneration++;
+                launchFailed(workspace);
+            }
+        };
+        ui.postDelayed(timeout, TRANSITION_TIMEOUT);
+        new Thread(() -> {
+            int found;
+            IBinder cookie = null;
+            try {
+                ComponentName base = workspace.taskBase == null ? workspace.entry : workspace.taskBase;
+                found = assistant.reuseTask(base.flattenToString(), preferred, target);
+                if (found < 0 && opening && workspace.independent) {
+                    cookie = assistant.prepareLaunch(target, workspace.entry.flattenToString());
+                }
+            } catch (android.os.RemoteException | RuntimeException error) {
+                Log.w(XrInputService.TAG, "Task lookup unavailable", error);
+                found = -1;
+            }
+            int taskId = found;
+            IBinder prepared = cookie;
+            ui.post(() -> {
+                ui.removeCallbacks(timeout);
+                if (generation != lookupGeneration || transition != workspace) return;
+                if (!hasDisplay(target)) {
+                    launchFailed(workspace);
+                    return;
+                }
+                if (taskId < 0 && preferred >= 0) {
+                    launchFailed(workspace);
+                    return;
+                }
+                if (taskId < 0) {
+                    workspace.launchCookie = prepared;
+                    launchEntry(workspace, opening);
+                    return;
+                }
+                workspace.independent = true;
+                hiddenTasks.remove(taskId);
+                workspace.taskId = taskId;
+                workspace.verifiedDisplay = target;
+                bringTaskForward(workspace, opening);
+            });
+        }, "xr-reuse-task").start();
+    }
+
+    private void launchEntry(Workspace workspace, boolean opening) {
+        Intent entry = new Intent(workspace.launchIntent);
         if (workspace.independent) {
-            launchIndependent(workspace, entry, true);
+            if (!opening) {
+                workspace.launchCookie = null;
+                workspace.deskCreated = false;
+            }
+            workspace.taskId = -1;
+            launchIndependent(workspace, entry, opening);
             return;
         }
         Intent host = new Intent(context, WorkspaceHostActivity.class)
@@ -361,7 +659,7 @@ final class WorkspaceSession {
             context.startActivity(host, launchOptions());
             awaitForeground(workspace, SystemClock.uptimeMillis() + TRANSITION_TIMEOUT);
         } catch (RuntimeException e) {
-            Log.w(XrInputService.TAG, "Unable to launch workspace " + pkg, e);
+            Log.w(XrInputService.TAG, "Unable to launch workspace " + workspace.pkg, e);
             launchFailed(workspace);
         }
     }
@@ -394,11 +692,13 @@ final class WorkspaceSession {
         taskRaisedAt = SystemClock.uptimeMillis();
         if (controls != null) controls.freezeCompositedDesk(true);
         try {
-            if (entry == null) {
-                launchFailed(workspace);
-                return;
+            Bundle options = launchOptions();
+            // ActivityOptions.KEY_LAUNCH_COOKIE is hidden on the public SDK.
+            // A platform that drops the marker leaves this card remove-only.
+            if (opening && workspace.launchCookie != null) {
+                options.putBinder("android.activity.launchCookie", workspace.launchCookie);
             }
-            context.startActivity(entry.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), launchOptions());
+            context.startActivity(entry.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), options);
             awaitForeground(workspace, taskRaisedAt + TRANSITION_TIMEOUT);
         } catch (RuntimeException failure) {
             Log.w(XrInputService.TAG, "Unable to open independent workspace " + workspace.pkg, failure);
@@ -452,6 +752,10 @@ final class WorkspaceSession {
 
     private void activate(Workspace workspace, int direction) {
         if (isTransitioning() || !hasDisplay(displayId)) return;
+        if (workspace.browser()) {
+            raiseTask(workspace);
+            return;
+        }
         OwnedTask owned = ownedOnDisplay(workspace);
         if (!workspace.independent && (owned == null || owned.info.numActivities < 2)) {
             reconcile();
@@ -672,12 +976,23 @@ final class WorkspaceSession {
     }
 
     private void raiseTask(Workspace workspace) {
-        if (workspace.independent) {
-            launchIndependent(workspace, new Intent(workspace.launchIntent), false);
+        if (workspace.browser()) {
+            snapshotGeneration++;
+            finishMotion(motion);
+            if (controls != null && controls.openXrEntry(workspace.entry, null)) current = workspace;
+            else fail("VR 浏览器不可用");
             return;
         }
+        if (workspace.independent) {
+            openWorkspace(workspace, false);
+            return;
+        }
+        bringTaskForward(workspace, false);
+    }
+
+    private void bringTaskForward(Workspace workspace, boolean opening) {
         transition = workspace;
-        launchInProgress = false;
+        launchInProgress = opening;
         note = "";
         taskRaisedAt = SystemClock.uptimeMillis();
         if (controls != null) controls.freezeCompositedDesk(true);
@@ -709,7 +1024,7 @@ final class WorkspaceSession {
                 if (delivered || motion != overlay) return;
                 delivered = true;
                 if (mode == WorkspaceMotion.Mode.EXPAND && frame != null) lastDrawerFrame = frame;
-                if (mode != WorkspaceMotion.Mode.EXPAND && source != null) {
+                if (mode != WorkspaceMotion.Mode.EXPAND && source != null && frame != null) {
                     source.thumbnail = makeThumbnail(frame);
                 }
                 try {
@@ -819,18 +1134,44 @@ final class WorkspaceSession {
         if (transition != workspace) return;
         OwnedTask owned = ownedOnDisplay(workspace);
         XrInputService service = XrInputService.get();
+        // HyperOS can put ConfirmStartActivity in its own task, outside our host.
+        String front = service == null ? null : service.frontApplicationPackage(displayId);
+        int window = service == null || !launchInProgress ? -1
+                : service.confirmationWindow(displayId, front, owned == null ? null : owned.info.topActivity);
+        if (service != null && launchInProgress && window < 0) {
+            if (waitingForConfirmation() && confirmationPackage.equals(front)
+                    && service.isForegroundWindow(displayId, confirmationWindow)) {
+                window = confirmationWindow;
+            } else {
+                verifyPromptTask(workspace, service, front);
+            }
+        }
+        if (window >= 0) {
+            showConfirmation(window, front);
+            // Time spent reading a system prompt is not application start-up time.
+            ui.postDelayed(() -> awaitForeground(workspace,
+                    SystemClock.uptimeMillis() + TRANSITION_TIMEOUT), 250);
+            return;
+        }
+        if (waitingForConfirmation()) {
+            clearConfirmation();
+            Log.i(XrInputService.TAG, "Launch confirmation dismissed display=" + displayId);
+        }
         if (service != null && (workspace.independent || (owned != null && owned.info.numActivities > 1))) {
             ComponentName top = owned == null ? null : owned.info.topActivity;
-            String expected = workspace.pkg;
+            String expected = workspace.taskTop == null ? workspace.pkg : workspace.taskTop.getPackageName();
             if (!launchInProgress && top != null && !top.getPackageName().isEmpty()) {
                 expected = top.getPackageName();
             }
             boolean matchesTask = !launchInProgress || top == null
                     || top.getPackageName().isEmpty() || expected.equals(top.getPackageName());
-            if (matchesTask && expected.equals(service.frontApplicationPackage(displayId))) {
-                if (launchInProgress) order.add(workspace);
+            if (matchesTask && expected.equals(front)) {
+                if (launchInProgress && !order.contains(workspace)) order.add(workspace);
                 current = workspace;
+                workspace.lastActivation = ++activationOrder;
+                clearConfirmation();
                 transition = null;
+                syncTasks();
                 pendingEntry = null;
                 if (controls != null) controls.resumeCompositedDeskAfterLaunch();
                 revealWorkspace(service, expected);
@@ -857,24 +1198,80 @@ final class WorkspaceSession {
     private void launchFailed(Workspace workspace) {
         if (transition != workspace) return;
         if (controls != null) controls.freezeCompositedDesk(false);
+        clearConfirmation();
         boolean opening = launchInProgress;
         finishMotion(motion);
         transition = null;
         pendingEntry = null;
         if (opening) {
             OwnedTask task = ownedOnDisplay(workspace);
-            if (task != null) removeTask(task);
+            if (task != null && task.info.numActivities < 2) removeTask(task);
+            else if (task != null && !order.contains(workspace)) order.add(workspace);
         }
+        syncTasks();
         Log.w(XrInputService.TAG, "workspace transition failed " + workspace.pkg);
         fail(workspace.independent ? "无法确认该应用的界面已在眼镜屏打开"
                 : opening ? "无法确认该应用在眼镜屏的可关闭任务" : "未能切回工作区，请再试一次");
     }
 
+    private void closeLaunched(Workspace card, IDisplayAssistant assistant) {
+        int target = displayId;
+        int id = card.taskId;
+        IBinder cookie = card.launchCookie;
+        snapshotGeneration++;
+        transition = card;
+        launchInProgress = false;
+        int generation = ++lookupGeneration;
+        Runnable timeout = () -> {
+            if (transition != card || generation != lookupGeneration) return;
+            transition = null;
+            fail("无法确认任务已关闭，请重试");
+            syncTasks();
+        };
+        ui.postDelayed(timeout, TRANSITION_TIMEOUT);
+        new Thread(() -> {
+            boolean removed = false;
+            try {
+                if (assistant.closeLaunchedTask(target, id, card.entry.flattenToString(), cookie)) {
+                    Bundle result = assistant.workspaceTasks(target);
+                    ArrayList<Bundle> rows = result == null ? null : result.getParcelableArrayList("tasks");
+                    removed = rows != null && rows.stream().noneMatch(row -> row.getInt("id") == id);
+                }
+            } catch (android.os.RemoteException | RuntimeException error) {
+                Log.w(XrInputService.TAG, "Task close unavailable", error);
+            }
+            boolean success = removed;
+            ui.post(() -> {
+                ui.removeCallbacks(timeout);
+                if (transition != card || generation != lookupGeneration) return;
+                transition = null;
+                if (!hasDisplay(target)) return;
+                if (success) {
+                    removeFromOrder(card);
+                    note = "";
+                    if (drawer == null) showDrawer();
+                    else redraw();
+                } else {
+                    fail("未能关闭该任务，请重试");
+                }
+                syncTasks();
+            });
+        }, "xr-close-task").start();
+    }
+
     void close(Workspace workspace) {
         if (isTransitioning() || !hasDisplay(displayId) || !order.contains(workspace)) return;
         if (workspace.independent) {
+            IDisplayAssistant assistant = BackInputBridge.displayAssistant();
+            if (workspace.deskCreated && assistant != null && workspace.verifiedDisplay == displayId) {
+                closeLaunched(workspace, assistant);
+                return;
+            }
+            if (workspace.browser()) browserState().edit().putBoolean("hidden", true).apply();
+            else if (workspace.taskId >= 0) hiddenTasks.add(workspace.taskId);
             removeFromOrder(workspace);
-            note = "已从工作区移出。应用任务由 Android 管理";
+            syncTasks();
+            note = workspace.browser() ? "已移出工作区，标签已保存" : "已从工作区移出。应用任务由 Android 管理";
             if (drawer == null) showDrawer();
             else redraw();
             return;
@@ -890,6 +1287,7 @@ final class WorkspaceSession {
             return;
         }
         removeFromOrder(workspace);
+        syncTasks();
         note = "";
         Log.i(XrInputService.TAG, "workspace closed " + workspace.pkg + " task=" + workspace.taskId);
         redraw();
@@ -900,6 +1298,9 @@ final class WorkspaceSession {
         if (from < 0 || destination < 0 || destination >= order.size() || from == destination) return;
         order.remove(from);
         order.add(destination, workspace);
+        for (Workspace item : order) if (item.browser()) {
+            browserState().edit().putInt("position", order.indexOf(item)).apply();
+        }
         redraw();
     }
 
@@ -916,7 +1317,7 @@ final class WorkspaceSession {
             }
             OwnedTask owned = ownedOnDisplay(workspace);
             if (owned == null) {
-                removeFromOrder(workspace);
+                if (findOwned(workspace) == null) removeFromOrder(workspace);
             } else if (owned.info.numActivities < 2) {
                 if (removeTask(owned)) removeFromOrder(workspace);
             }
@@ -935,10 +1336,12 @@ final class WorkspaceSession {
     private OwnedTask ownedOnDisplay(Workspace workspace) {
         if (workspace.independent) return null;
         WorkspaceHostActivity host = workspace.host.get();
-        if (host == null || host.isDestroyed() || host.getTaskId() != workspace.taskId
-                || host.getDisplay() == null || !hasDisplay(host.getDisplay().getDisplayId())) {
-            return null;
+        if (host == null || host.isDestroyed()) {
+            return hasDisplay(workspace.verifiedDisplay) && hostComponent.equals(workspace.taskBase)
+                    ? findOwned(workspace) : null;
         }
+        if (host.getTaskId() != workspace.taskId || host.getDisplay() == null
+                || !hasDisplay(host.getDisplay().getDisplayId())) return null;
         return findOwned(workspace);
     }
 

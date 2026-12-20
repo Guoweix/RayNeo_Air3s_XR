@@ -1246,8 +1246,8 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
             return;
         }
         clearInputSelection();
-        if (session.isTransitioning()) return;
-        if (session.isDrawerVisible()) {
+        if (session.isTransitioning() && !session.waitingForConfirmation()) return;
+        if (session.isDrawerVisible() && !session.waitingForConfirmation()) {
             session.dismissDrawer();
             return;
         }

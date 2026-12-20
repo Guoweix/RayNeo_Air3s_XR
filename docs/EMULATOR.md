@@ -60,7 +60,7 @@ bash tests/emulator.sh
 
 从应用列表打开 XR Desk 时，副屏返回默认开启。无线调试开启且已有配对时，XR Desk 会自动在本机启动助手。关闭 XR Desk 后助手退出，配对继续保留，下次打开无需再次输入配对码。按 Home 暂时切到后台会保留助手。关闭副屏返回开关后，本次打开期间双指轻点只使用设备可用的系统导航方式。设备重启后，打开无线调试并再打开 XR Desk 即可继续使用。
 
-助手只接受 XR Desk 发来的副屏 Back 请求。固定 SBS 的创建和释放请求来自 Desk 或同签名 VR 浏览器中的 Runtime 宿主。配对和启动连接限制在本机回环地址，ADB 身份用 Android Keystore 加密后保存在本地。配对码只在配对期间使用。需要手动撤销配对时，可在系统的「无线调试 → 已配对的设备」移除 XR Desk。
+助手处理 XR Desk 的副屏 Back 和已有应用任务复用请求。固定 SBS 的创建和释放请求来自 Desk 的独立 Runtime 进程。配对和启动连接限制在本机回环地址，ADB 身份用 Android Keystore 加密后保存在本地。配对码只在配对期间使用。需要手动撤销配对时，可在系统的「无线调试 → 已配对的设备」移除 XR Desk。
 
 调试时，也可以先打开 XR Desk，再用电脑上的 ADB 启动或停止同一个助手：
 
@@ -70,6 +70,8 @@ bash apps/xr-desk/back-helper.sh --stop -s <设备序列号>
 ```
 
 在专用模拟器验证助手与双指手势时，运行 `XRDESK_BACK_HELPER_ONLY=true bash tests/emulator.sh`。脚本还会验证关闭界面和强行停止时助手都会退出。
+
+助手专项先在手机上进入 XR Alpha 详情页，记录任务 ID，再从眼镜抽屉启动和重新激活，核对详情页、双指返回、移除卡片与原任务归属。运行 `XRDESK_FIXED_SBS_ONLY=true XRDESK_BACK_HELPER_ONLY=true bash tests/emulator.sh` 可在固定 SBS 下追加检查，确认释放虚拟屏后同一任务回到手机。
 
 构建时会下载并校验固定版本的配对依赖。LibADB Android 使用 Apache-2.0 选项，配套加密依赖的许可证见上游项目。[LibADB Android](https://github.com/MuntashirAkon/libadb-android/blob/master/COPYING) · [SPAKE2 Java](https://github.com/MuntashirAkon/spake2-java) · [Conscrypt](https://github.com/google/conscrypt/blob/master/LICENSE) · [Bouncy Castle](https://www.bouncycastle.org/licence/)
 
@@ -198,3 +200,7 @@ XRDESK_INPUT_ONLY=true bash tests/emulator.sh
 ```
 
 专项覆盖独立任务里的原生 EditText、地址栏、内置网页和 B 站网页版搜索。测试等收到本次键盘的 `onShown`，并确认原编辑器的输入连接已激活后再按键。单键在 1.5 秒内未生效且原文字未变时重试一次。测试临时让副屏编辑器使用手机屏上的 LatinIME，完成后恢复原显示策略。报告、键盘截图和窗口日志写在 `build/emulator-tests/`。B 站原生应用和中文选词留到真机复测。
+
+### 小米真机启动确认回归
+
+在小米手机连接眼镜、启用固定 SBS 并连接助手后，从 Desk 打开需要互相启动确认的应用（例如 Termius）。保留系统弹窗至少 10 秒，确认眼镜画面已显示弹窗、光标可移动且不会自动回到抽屉。用户自行选择允许或取消，检查前者恢复应用并生成一张卡片，后者可回到桌面。用 `adb logcat -s XRDesk` 对照 `Launch confirmation visible`、`Launch confirmation dismissed` 和 `workspace active`。原生 Android 模拟器不提供小米的互相启动确认界面。

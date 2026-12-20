@@ -236,6 +236,7 @@ public final class DesktopActivity extends Activity {
             @Override
             public void run() {
                 deck.scrollTo(scroll, 0);
+                if (current != null && session.current() == current) thumbnailBounds(current);
             }
         });
     }
@@ -331,7 +332,7 @@ public final class DesktopActivity extends Activity {
         }
         body.addView(preview, new LinearLayout.LayoutParams(dp(PREVIEW_WIDTH), dp(PREVIEW_HEIGHT)));
         previews.put(workspace, preview);
-        TextView name = text(label, 13, TEXT);
+        TextView name = text(workspace.browser() ? label + " · " + workspace.tabCount : label, 13, TEXT);
         name.setGravity(Gravity.CENTER);
         name.setEllipsize(TextUtils.TruncateAt.END);
         body.addView(name, new LinearLayout.LayoutParams(dp(PREVIEW_WIDTH), dp(CARD_LABEL_HEIGHT)));
@@ -396,7 +397,7 @@ public final class DesktopActivity extends Activity {
 
         TextView close = text("×", 24, TEXT);
         close.setGravity(Gravity.CENTER);
-        close.setContentDescription((workspace.independent ? "移出工作区 " : "关闭 ") + label);
+        close.setContentDescription((workspace.removableTask() ? "关闭 " : "移出工作区 ") + label);
         close.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
