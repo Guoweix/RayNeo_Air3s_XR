@@ -86,6 +86,7 @@ public final class BrowserActivity extends Activity {
     private final LinkedHashMap<String, String> bookmarks = new LinkedHashMap<>();
     private boolean resumed;
     private boolean stereo;
+    private VolumeHud volumeHud;
     private EditText addressField;
     private EditText rightAddress;
     private FrameLayout contents;
@@ -175,6 +176,7 @@ public final class BrowserActivity extends Activity {
         browserLayout = new StereoBrowserLayout(this, root);
         browserLayout.setMirroring(stereo);
         setContentView(browserLayout);
+        if (!controls.usesFixedSbs()) volumeHud = VolumeHud.attach(this, stereo);
         root.setOnApplyWindowInsetsListener(new android.view.View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(android.view.View view, WindowInsets insets) {
@@ -1223,6 +1225,7 @@ public final class BrowserActivity extends Activity {
         // The phone panel was cleared when parking the live WebView.
         controls.setImmersiveVideo(immersiveVideo);
         this.stereo = stereo;
+        if (volumeHud != null) volumeHud.setStereo(stereo);
         browserLayout.setMirroring(stereo && !immersiveOutput);
         View decor = getWindow().getDecorView();
         decor.requestLayout();

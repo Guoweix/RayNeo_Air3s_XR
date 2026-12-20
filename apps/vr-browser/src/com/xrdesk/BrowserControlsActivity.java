@@ -35,6 +35,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     private final InputActions actions = new InputActions();
     private RuntimeClient runtime;
     private boolean fixedSbs;
+    boolean usesFixedSbs() { return fixedSbs; }
     private BrowserActivity browser;
     private PhoneControlPanel panel;
     private LinearLayout media, mediaTransport, videoSettings;

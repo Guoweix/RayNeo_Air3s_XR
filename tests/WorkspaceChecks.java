@@ -112,7 +112,7 @@ public final class WorkspaceChecks extends Instrumentation {
                     require(glasses > 0, "Desk virtual display missing");
                     checkBackHelper();
                 } else {
-                    checkPhoneSettings();
+                    if (!"volume-hud".equals(browserFeature)) checkPhoneSettings();
                     checkFixedSbs(outputDisplay);
                 }
                 finish(Activity.RESULT_OK, bundle("\nXR Desk emulator checks passed.\n"));
@@ -297,6 +297,19 @@ public final class WorkspaceChecks extends Instrumentation {
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
+    private void setMediaVolume(int value) throws Exception {
+        getTargetContext().getSystemService(android.media.AudioManager.class)
+                .setStreamVolume(android.media.AudioManager.STREAM_MUSIC, value, 0);
+        await("emulator media volume " + value, () -> mediaVolume() == value);
+    }
+
+    private int mediaVolume() throws IOException {
+        String output = shell("cmd media_session volume --stream 3 --get");
+        java.util.regex.Matcher volume = java.util.regex.Pattern.compile("volume is ([0-9]+)").matcher(output);
+        require(volume.find(), output);
+        return Integer.parseInt(volume.group(1));
+    }
+
     private void checkFixedSbs(int outputDisplay) throws Exception {
         glasses = compositorInput("mono");
         require(glasses > 0, "Desk virtual display missing");
@@ -306,6 +319,20 @@ public final class WorkspaceChecks extends Instrumentation {
         await("first frame on the physical output", () ->
                 shell("logcat -d -s XrRuntime:I").contains("compositor frame selected stereo=false"));
         SystemClock.sleep(1500);
+        if ("volume-hud".equals(browserFeature)) {
+            int original = mediaVolume();
+            try {
+                setMediaVolume(original == 9 ? 8 : 9);
+                SystemClock.sleep(700);
+                setMediaVolume(6);
+                captureBrowserFeature("volume-stereo");
+                SystemClock.sleep(1800);
+                captureBrowserFeature("volume-hidden");
+            } finally {
+                setMediaVolume(original);
+            }
+            return;
+        }
         shell("rm -f /data/local/tmp/xrdesk-fixed-sbs-recording");
         sendStatus(Activity.RESULT_OK, bundle("XRDESK_FIXED_SBS_RECORD\n"));
         await("physical output recording started", () ->
@@ -926,6 +953,35 @@ public final class WorkspaceChecks extends Instrumentation {
     }
 
     private void checkBrowserFeature() throws Exception {
+        if ("volume-hud".equals(browserFeature)) {
+            int original = mediaVolume();
+            // Give Android an active media stream without producing audible sound.
+            android.media.AudioTrack media = new android.media.AudioTrack.Builder()
+                    .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(48000).build();
+            media.write(new byte[48000], 0, 48000);
+            media.setLoopPoints(0, media.getBufferSizeInFrames(), -1);
+            media.play();
+            try {
+                SystemClock.sleep(1000);
+                setMediaVolume(5);
+                SystemClock.sleep(2000);
+                shell("input -d 0 keyevent KEYCODE_VOLUME_UP");
+                captureBrowserFeature("volume-desk");
+                await("system volume key advanced one step", () -> mediaVolume() == 6);
+                shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + BUNDLED_HOME);
+                awaitNode(glasses, "XR Desk WebXR test");
+                shell("input -d 0 keyevent KEYCODE_VOLUME_DOWN KEYCODE_VOLUME_DOWN");
+                awaitNode(glasses, "媒体音量 27%");
+                captureBrowserFeature("volume-browser");
+                await("volume fade out", () -> findNode(glasses, "媒体音量 27%") == null);
+                passed("System volume keys and transient glasses volume feedback");
+            } finally {
+                media.release();
+                setMediaVolume(original);
+            }
+            return;
+        }
         if ("audio-output".equals(browserFeature)) {
             checkAudioSettings("XR Desk 设置", "返回触控板");
             shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + BUNDLED_HOME);
@@ -1715,6 +1771,7 @@ public final class WorkspaceChecks extends Instrumentation {
         tapPhoneControl("返回触控板");
         awaitNode(0, "XR 触控板");
         tapPhoneControl("设置");
+        awaitNode(0, "XR Desk 设置");
         scrollToSetting("打开无障碍设置");
         tapPhoneControl("打开无障碍设置");
         await("Android accessibility settings on the phone", () ->
@@ -1745,7 +1802,7 @@ public final class WorkspaceChecks extends Instrumentation {
                     + size.x / 2 + " " + size.y / 3 + " 350");
             automation.waitForIdle(250, 3000);
         }
-        for (int i = 0; i < 2 && findNode(0, label) == null; i++) {
+        for (int i = 0; i < 5 && findNode(0, label) == null; i++) {
             shell("input -d 0 swipe " + size.x / 2 + " " + size.y / 3 + " "
                     + size.x / 2 + " " + size.y * 4 / 5 + " 350");
             automation.waitForIdle(250, 3000);

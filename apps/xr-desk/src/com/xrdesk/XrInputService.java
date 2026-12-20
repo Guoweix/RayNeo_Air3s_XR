@@ -636,7 +636,9 @@ public class XrInputService extends AccessibilityService {
 
     // ---- cursor overlay ------------------------------------------------------
 
-    public boolean showCursor(int displayId) {
+    private android.widget.FrameLayout volumeOverlay;
+
+    public boolean showCursor(int displayId, boolean fixedSbs) {
         hideCursor();
         try {
             DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
@@ -661,6 +663,22 @@ public class XrInputService extends AccessibilityService {
             cursorParams.gravity = Gravity.TOP | Gravity.LEFT;
             wm.addView(cursorView, cursorParams);
             cursorDisplayId = displayId;
+            if (!fixedSbs) {
+                try {
+                    WindowManager.LayoutParams bar = new WindowManager.LayoutParams();
+                    bar.copyFrom(cursorParams);
+                    android.graphics.Point size = new android.graphics.Point();
+                    display.getRealSize(size);
+                    bar.width = size.x;
+                    bar.height = size.y / 4;
+                    volumeOverlay = new android.widget.FrameLayout(dc);
+                    volumeOverlay.addView(new VolumeHud(dc, false));
+                    wm.addView(volumeOverlay, bar);
+                } catch (RuntimeException e) {
+                    volumeOverlay = null;
+                    Log.w(TAG, "Cannot attach volume overlay", e);
+                }
+            }
             Log.i(TAG, "cursor overlay added on display " + displayId);
             return true;
         } catch (Exception e) {
@@ -713,6 +731,14 @@ public class XrInputService extends AccessibilityService {
     }
 
     public void hideCursor() {
+        if (volumeOverlay != null) {
+            try {
+                wm.removeView(volumeOverlay);
+            } catch (IllegalArgumentException ignored) {
+                // Display already removed.
+            }
+            volumeOverlay = null;
+        }
         hideRightCursor();
         if (wm != null && cursorView != null) {
             try {

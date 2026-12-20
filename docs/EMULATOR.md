@@ -227,4 +227,6 @@ XRDESK_FIXED_SBS_ONLY=true bash tests/emulator.sh
 
 运行 `XRDESK_BROWSER_FEATURE=audio-output bash tests/emulator.sh`，检查 Desk 和浏览器公共设置的音频输出分组、刷新、系统入口，以及离开设置后控件隐藏。API 34 模拟器覆盖系统入口路径。
 
+运行 `XRDESK_BROWSER_FEATURE=volume-hud bash tests/emulator.sh`，在模拟器播放静音音轨时发送手机音量键，检查桌面和浏览器副屏反馈。截图保存在 `build/emulator-tests/browser-volume-{desk,browser}.png`。 加上 `XRDESK_FIXED_SBS_ONLY=true` 可检查固定 SBS 输出的音量提示和自动隐藏，截图为 `browser-volume-stereo.png`。
+
 真机直切验证使用 Android 15 及以上主用户，保持无线 ADB 助手、眼镜和蓝牙耳机连接。打开「设置 → 音频输出」，点选眼镜和耳机，核对当前输出标识与 `adb shell dumpsys audio` 中 STREAM_MUSIC 的 Devices。断开、重连耳机时检查列表刷新且应用不自动切换。音量以系统各设备原有值为准。

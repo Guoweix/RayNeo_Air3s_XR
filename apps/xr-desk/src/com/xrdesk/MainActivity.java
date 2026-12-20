@@ -1314,7 +1314,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         XrInputService svc = XrInputService.get();
         if (svc == null || targetDisplayId < 0) return;
         if (svc.cursorDisplayId() != targetDisplayId) {
-            svc.showCursor(targetDisplayId);
+            svc.showCursor(targetDisplayId, fixedSbs);
         }
         svc.moveCursor(cursorX, cursorY, 0);
     }
