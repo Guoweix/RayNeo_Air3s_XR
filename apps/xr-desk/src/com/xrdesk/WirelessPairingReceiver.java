@@ -1,18 +1,15 @@
 package com.xrdesk;
 
-import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
-import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.provider.Settings;
 
 public final class WirelessPairingReceiver extends BroadcastReceiver {
     private static final String ACTION = "com.xrdesk.PAIR_WIRELESS_BACK";
@@ -21,7 +18,7 @@ public final class WirelessPairingReceiver extends BroadcastReceiver {
     private static final int NOTIFICATION = 32;
     private static volatile long validUntil;
 
-    static void begin(Activity activity) {
+    static void begin(Context activity) {
         NotificationManager manager = activity.getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "无线调试配对",
                 NotificationManager.IMPORTANCE_HIGH));
@@ -37,24 +34,11 @@ public final class WirelessPairingReceiver extends BroadcastReceiver {
                         .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
                         .setAllowGeneratedReplies(false).build())
                 .setTimeoutAfter(300_000).build());
-        openDeveloperSettings(activity);
     }
 
     static void cancel(Context context) {
         validUntil = 0;
         context.getSystemService(NotificationManager.class).cancel(NOTIFICATION);
-    }
-
-    static void openDeveloperSettings(Activity activity) {
-        try {
-            activity.startActivity(new Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"));
-        } catch (ActivityNotFoundException e) {
-            try {
-                activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-            } catch (ActivityNotFoundException unavailable) {
-                activity.startActivity(new Intent(Settings.ACTION_SETTINGS));
-            }
-        }
     }
 
     @Override

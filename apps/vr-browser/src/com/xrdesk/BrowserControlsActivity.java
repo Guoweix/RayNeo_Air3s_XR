@@ -36,10 +36,11 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     private boolean fixedSbs;
     private BrowserActivity browser;
     private PhoneControlPanel panel;
-    private LinearLayout media, settings, videoSettings;
+    private LinearLayout media, videoSettings;
     private Touchpad touchpad;
     private TextView status;
-    private Button input, play;
+    private Button input, play, reset;
+    private PhoneControlPanel.TopActions topActions;
     private SeekBar progress;
     private boolean seeking;
     private boolean videoActive;
@@ -60,8 +61,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     private boolean videoGesture;
     private PhoneGyroMouse gyro;
     private boolean gyroEnabled;
-    private int gyroSensitivity;
-    private InputSettings inputSettings;
+    private GlobalSettings globalSettings;
 
     private final BroadcastReceiver commands = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -82,13 +82,10 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         initialUrl = getIntent().getStringExtra("url");
         seekStep = getPreferences(MODE_PRIVATE).getInt("seek-step", 15);
         videoGesture = getPreferences(MODE_PRIVATE).getBoolean("video-gesture", false);
-        inputSettings = new InputSettings(this);
-        gyroEnabled = inputSettings.gyroEnabled();
-        gyroSensitivity = inputSettings.sensitivity();
+
         gyro = new PhoneGyroMouse(this, handler, (x, y) -> {
             if (browser != null) browser.aimPointer(x, y);
         });
-        gyro.setSensitivity(PhoneGyroMouse.sensitivityScale(gyroSensitivity));
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(commands, new IntentFilter("com.xrdesk.CMD"), android.Manifest.permission.DUMP,
                     null, Context.RECEIVER_EXPORTED);
@@ -120,26 +117,63 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
                 () -> panel.showSettings(false));
         status = panel.status;
         status.setText("等待眼镜外接屏");
-        panel.addAction("返回", false, () -> actions.send("navigation.back"));
-        input = panel.addAction("输入", true, () -> actions.send("text.input"));
-        panel.addAction("回正", false, () -> actions.send("tracking.recenter"));
-        panel.addAction("设置", false, () -> {
+        topActions = panel.addTopActions(this::toggleConnection, this::returnToWorkspace, () -> {
             if (dismissEditor != null) dismissEditor.run();
             touchpad.cancel();
             panel.showSettings(true);
-        });
-        panel.addAction("退出", false, () -> actions.send("session.exit"));
+        }, () -> actions.send("text.input"), this::takeGlassesScreenshot);
+        input = topActions.input;
+        reset = panel.addSecondRowAction("复位", this::recenter);
         media = panel.controlsSlot;
         media.setVisibility(View.GONE);
         buildMedia();
-        settings = addSettingsSection();
-        videoSettings = addSettingsSection();
+        globalSettings = new GlobalSettings(this, panel, gyro, enabled -> {
+            touchpad.cancel();
+            gyroEnabled = enabled;
+            gyro.setListening(phoneResumed && enabled);
+        });
+        gyroEnabled = globalSettings.gyroEnabled();
+        videoSettings = panel.appendSettingsGroup("浏览器视频");
         renderSettings();
         getWindow().setStatusBarColor(PhoneControlPanel.BACKGROUND);
         getWindow().setNavigationBarColor(PhoneControlPanel.BACKGROUND);
         setContentView(panel);
         inputAvailable(false);
         requestDisplay();
+    }
+
+    private void toggleConnection() {
+        if (runtime == null) {
+            fixedSbs = useFixedSbs(getIntent());
+            requestDisplay();
+            return;
+        }
+        if (browser != null) parkedPage = browser.saveParkedPage();
+        readyDisplay = -1;
+        requestedStereo = false;
+        closeGlasses();
+        closeRuntime();
+        status.setText("眼镜未连接");
+        refreshTopActions();
+    }
+
+    private void refreshTopActions() {
+        boolean connected = readyDisplay >= 0;
+        topActions.connection.setText(connected ? "断开连接" : runtime == null ? "连接眼镜" : "取消连接");
+        topActions.screenshot.setEnabled(connected);
+    }
+
+    private void takeGlassesScreenshot() {
+        String message;
+        try {
+            Bundle reply = getContentResolver().call(
+                    android.net.Uri.parse("content://com.xrdesk.browser.migration"),
+                    "takeGlassesScreenshot", null, null);
+            message = reply == null ? "请更新 XR Desk 以使用截屏" : reply.getString("message");
+        } catch (IllegalArgumentException | SecurityException unavailable) {
+            message = "请安装 XR Desk 并启用 XR Desk Input";
+        }
+        if (message != null) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -161,8 +195,10 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     }
 
     private boolean useFixedSbs(Intent intent) {
+        Bundle shared = GlobalSettings.call(this, "wireless", false, null);
         return intent.hasExtra(CompositedDisplay.EXTRA_FIXED_SBS)
                 ? intent.getBooleanExtra(CompositedDisplay.EXTRA_FIXED_SBS, false)
+                : shared != null && shared.getBoolean("sbsConfigured") ? shared.getBoolean("sbs")
                 : CompositedDisplay.hasDeskInput(this);
     }
 
@@ -176,6 +212,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
             logDisplayRequest();
             runtime = new RuntimeClient(this, true, requestedStereo, this);
         }
+        refreshTopActions();
     }
 
     void requestStereo(boolean stereo) {
@@ -218,6 +255,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         if (ending || inWorkspace) return;
         readyDisplay = display;
         readyStereo = stereo;
+        refreshTopActions();
         if (display < 0) {
             status.setText("等待眼镜显示模式");
             return;
@@ -252,17 +290,14 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         }
     }
 
-    @Override public void settingsChanged() {
-        gyroEnabled = inputSettings.gyroEnabled();
-        gyroSensitivity = inputSettings.sensitivity();
-        gyro.setSensitivity(PhoneGyroMouse.sensitivityScale(gyroSensitivity));
-        gyro.setListening(phoneResumed && gyroEnabled && gyro.isAvailable());
-        renderSettings();
-    }
-
     @Override public void unavailable(String reason) {
         if (ending) return;
+        if (browser == null) {
+            launchDisplay = -1;
+            launchToken = null;
+        }
         readyDisplay = -1;
+        refreshTopActions();
         if (fixedSbs) {
             if (browser != null) {
                 browser.displayModeUnavailable(reason);
@@ -283,6 +318,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
             requestDisplay();
         } else {
             status.setText(reason);
+            refreshTopActions();
         }
     }
 
@@ -446,52 +482,21 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         media.addView(progress);
     }
 
-    private LinearLayout addSettingsSection() {
-        LinearLayout section = new LinearLayout(this);
-        section.setOrientation(LinearLayout.VERTICAL);
-        panel.settingsSlot.addView(section);
-        return section;
-    }
-
     private void renderSettings() {
         panel.setGyroEnabled(gyroEnabled);
-        settings.removeAllViews();
         videoSettings.removeAllViews();
-        button(settings, gyroEnabled ? "陀螺仪指针：开" : "陀螺仪指针：关", () -> {
-            gyroEnabled = !gyroEnabled;
-            inputSettings.setGyro(gyroEnabled);
-            gyro.setListening(gyroEnabled && gyro.isAvailable());
+        button(videoSettings, "快进步长：" + seekStep + " 秒", () -> {
+            seekStep = seekStep == 5 ? 15 : seekStep == 15 ? 30 : 5;
+            getPreferences(MODE_PRIVATE).edit().putInt("seek-step", seekStep).apply();
             renderSettings();
         });
-        TextView sensitivity = PhoneControlPanel.label(this, "陀螺仪灵敏度", 14, PhoneControlPanel.TEXT);
-        settings.addView(sensitivity);
-        SeekBar slider = new SeekBar(this);
-        slider.setContentDescription("陀螺仪灵敏度");
-        slider.setMax(8);
-        slider.setProgress(gyroSensitivity);
-        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
-                if (!user) return;
-                gyroSensitivity = value;
-                gyro.setSensitivity(PhoneGyroMouse.sensitivityScale(value));
-                inputSettings.setSensitivity(value);
-            }
+        button(videoSettings, videoGesture ? "双指轻点播放或暂停：开" : "双指轻点播放或暂停：关", () -> {
+            videoGesture = !videoGesture;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("video-gesture", videoGesture).apply();
+            updateMediaActions();
+            renderSettings();
         });
-        settings.addView(slider);
         if (videoActive) {
-            button(videoSettings, "快进步长：" + seekStep + " 秒", () -> {
-                seekStep = seekStep == 5 ? 15 : seekStep == 15 ? 30 : 5;
-                getPreferences(MODE_PRIVATE).edit().putInt("seek-step", seekStep).apply();
-                renderSettings();
-            });
-            button(videoSettings, videoGesture ? "双指轻点播放或暂停：开" : "双指轻点播放或暂停：关", () -> {
-                videoGesture = !videoGesture;
-                getPreferences(MODE_PRIVATE).edit().putBoolean("video-gesture", videoGesture).apply();
-                updateMediaActions();
-                renderSettings();
-            });
             button(videoSettings, "显示或隐藏触控板", () -> panel.setPadVisible(!panel.isPadVisible()));
         } else {
             panel.setPadVisible(true);
@@ -527,6 +532,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     @Override protected void onResume() {
         super.onResume();
         phoneResumed = true;
+        globalSettings.resume();
         if (inWorkspace) requestDisplay();
         if (readyDisplay >= 0) attachDisplay(readyDisplay, readyStereo);
         gyro.setListening(gyroEnabled && gyro.isAvailable());
@@ -534,6 +540,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
 
     @Override protected void onPause() {
         phoneResumed = false;
+        globalSettings.pause();
         gyro.setListening(false);
         touchpad.cancel();
         if (browser != null) browser.endScroll();
@@ -587,6 +594,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     private void closeRuntime() {
         if (runtime != null) runtime.close();
         runtime = null;
+        refreshTopActions();
     }
 
     private void closeGlasses() {

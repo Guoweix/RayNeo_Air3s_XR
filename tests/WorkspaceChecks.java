@@ -20,7 +20,7 @@ import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
-import android.view.SurfaceView;
+import android.view.Surface;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
@@ -301,7 +301,12 @@ public final class WorkspaceChecks extends Instrumentation {
         await("physical output recording started", () ->
                 "ok".equals(shell("cat /data/local/tmp/xrdesk-fixed-sbs-recording").trim()));
         SbsFrameProbe probe = onMain(() -> {
-            SurfaceView view = XrRuntimeService.outputHost().outputView();
+            Surface view;
+            try {
+                view = WorkspaceSession.get(getTargetContext()).controls.emulatorOutput();
+            } catch (android.os.RemoteException disconnected) {
+                throw new AssertionError("Runtime disconnected during output capture", disconnected);
+            }
             require(view != null, "The physical SBS SurfaceView is missing");
             SbsFrameProbe capture = new SbsFrameProbe(view);
             capture.sample();
@@ -389,7 +394,7 @@ public final class WorkspaceChecks extends Instrumentation {
         private static final int EYE_WIDTH = 80;
         private static final int HEIGHT = 46;
         private static final int WIDTH = EYE_WIDTH * 2;
-        private final SurfaceView view;
+        private final Surface view;
         private final Handler handler = new Handler(Looper.getMainLooper());
         private final Bitmap frame = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
         private final int[] pixels = new int[WIDTH * HEIGHT];
@@ -399,7 +404,7 @@ public final class WorkspaceChecks extends Instrumentation {
         int samples, black;
         boolean eyesMatch;
 
-        SbsFrameProbe(SurfaceView view) {
+        SbsFrameProbe(Surface view) {
             this.view = view;
         }
 
@@ -437,6 +442,7 @@ public final class WorkspaceChecks extends Instrumentation {
             running = false;
             handler.removeCallbacks(next);
             if (!copying) frame.recycle();
+            view.release();
         }
     }
 
@@ -563,7 +569,7 @@ public final class WorkspaceChecks extends Instrumentation {
         if (imuChecks) {
             headCommand("head --ef yaw 0.5235988 --ef pitch 0.2617994 --ef roll 0.17453293");
             awaitPoseLog("PASS injected yaw/pitch/roll 30/15/10 deg -> view matrix 30.00/15.00/10.00 deg");
-            tapPhoneControl("回正");
+            tapPhoneControl("复位");
             awaitPoseLog("PASS recenter -> view matrix");
             headCommand("head_clear");
             awaitPoseLog("PASS no IMU: last orientation held after clearing the injected pose");
@@ -574,7 +580,7 @@ public final class WorkspaceChecks extends Instrumentation {
         click(glasses, "Exit VR");
         awaitNode(glasses, "PASS session ended; Web page restored");
         require(findNode(0, "XR 触控板") != null, "XR session displaced the phone touchpad");
-        tapPhoneControl("退出");
+        tapPhoneControl("打开桌面");
         await("Desk after leaving the browser", this::drawerVisible);
         passed("immersive-vr, stereo framebuffer and Back to the Web page");
     }

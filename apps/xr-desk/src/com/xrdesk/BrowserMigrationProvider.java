@@ -12,11 +12,28 @@ public final class BrowserMigrationProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
-        if (!RuntimeClient.BROWSER.equals(getCallingPackage()) || !"browserPreferences".equals(method)) return null;
+        if (!RuntimeClient.BROWSER.equals(getCallingPackage())) return null;
+        if ("takeGlassesScreenshot".equals(method)) return takeGlassesScreenshot();
+        if (!"browserPreferences".equals(method)) return null;
         SharedPreferences old = getContext().getSharedPreferences("BrowserActivity", Context.MODE_PRIVATE);
         Bundle result = new Bundle();
         result.putString("bookmarks", old.getString("bookmarks", "[]"));
         result.putString("recentVisits", old.getString("recentVisits", "[]"));
+        return result;
+    }
+
+    private Bundle takeGlassesScreenshot() {
+        Bundle result = new Bundle();
+        XrInputService service = XrInputService.get();
+        android.view.Display display = XrRuntimeService.findGlasses(getContext());
+        if (service == null) {
+            result.putString("message", XrInputService.unavailableMessage(getContext()));
+        } else if (display == null) {
+            result.putString("message", "眼镜未连接");
+        } else {
+            DeskScreenshot.capture(service, display.getDisplayId(), message ->
+                    android.widget.Toast.makeText(service, message, android.widget.Toast.LENGTH_SHORT).show());
+        }
         return result;
     }
 

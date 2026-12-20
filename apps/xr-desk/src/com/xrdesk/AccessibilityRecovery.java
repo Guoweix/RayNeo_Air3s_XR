@@ -1,12 +1,10 @@
 package com.xrdesk;
 
-import android.Manifest;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -28,8 +26,8 @@ final class AccessibilityRecovery {
     }
 
     static boolean canWriteSettings(Context context) {
-        return context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
-                == PackageManager.PERMISSION_GRANTED;
+        return context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 
     static void setEnabled(Context context, boolean enabled) {

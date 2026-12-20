@@ -75,7 +75,7 @@ for interface in IXrRuntime IDisplayAssistant; do
 done
 
 echo "[3/7] javac"
-find "$DESK/src" "$DRIVER" "$RUNTIME/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
+find "$DESK/src" "$DRIVER" "$RUNTIME/host" "$RUNTIME/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac \
     -source 1.8 -target 1.8 \
     -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \
@@ -117,7 +117,7 @@ mkdir -p "$BROWSER/gen" "$BROWSER/classes" "$BROWSER/dex"
 "$BT/aapt2" compile --dir "$BROWSER_APP/res" -o "$BROWSER/res.zip"
 "$BT/aapt2" link -I "$AJAR" --manifest "$BROWSER_APP/AndroidManifest.xml" \
     -A "$BROWSER_APP/assets" -o "$BROWSER/base.apk" "$BROWSER/res.zip"
-find "$BROWSER_APP/src" "$DRIVER" "$RUNTIME/src" -name '*.java' \
+find "$BROWSER_APP/src" "$RUNTIME/src" -name '*.java' \
     > "$BROWSER/sources.txt"
 find "$OUT/gen/com/xrdesk" -name 'I*.java' >> "$BROWSER/sources.txt"
 javac -source 1.8 -target 1.8 -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \

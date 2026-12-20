@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test service election and recovery in normal, separate app processes.
+# Test single-host startup and recovery in normal, separate app processes.
 set -euo pipefail
 
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -59,32 +59,33 @@ host_count() { [[ "$(runtime_log | awk '/ host=com\.xrdesk/ { count++ } END { pr
 
 device shell am force-stop "$DESK"
 device shell am force-stop "$BROWSER"
-device shell pm disable-user --user 0 "$DESK"
-trap 'device shell pm enable --user 0 "$DESK" >/dev/null' EXIT
 device logcat -c
 start_browser
 wait_for "browser panel on phone and browser window on secondary display" browser_on_displays
-wait_for "direct browser elected its own host" host_is "$BROWSER"
+wait_for "direct browser bound Desk runtime" host_is "$DESK"
 wait_for "one runtime owner" host_count 1
-device shell pm enable --user 0 "$DESK"
-trap - EXIT
 
 device shell am force-stop "$BROWSER"
 device logcat -c
 start_desk
 wait_for "Desk window on secondary display" desk_on_glasses
-wait_for "Desk elected its own host" host_is "$DESK"
+wait_for "Desk started the runtime" host_is "$DESK"
 start_browser
 wait_for "browser connected while Desk is host" browser_on_displays
 wait_for "browser reused the existing host" host_count 1
-device shell am force-stop "$DESK"
-wait_for "browser took ownership after Desk died" host_is "$BROWSER"
+runtime_pid=$(device shell pidof com.xrdesk:runtime | tr -d '\r')
+[[ "$runtime_pid" =~ ^[0-9]+$ ]]
+device shell run-as com.xrdesk kill -9 "$runtime_pid"
+wait_for "Desk runtime restarted" host_count 2
 wait_for "browser restored both windows after host death" browser_on_displays
 wait_for "one replacement host" host_count 2
 
 device emu multidisplay del 1
 no_glasses() {
-    ! device shell dumpsys activity activities | rg -q 'topResumedActivity.*com.xrdesk.browser/com.xrdesk.BrowserActivity'
+    local activities
+    activities=$(device shell dumpsys activity activities) || return 1
+    [[ "$activities" == *"Display #0"* ]] || return 1
+    ! rg -q 'topResumedActivity.*com.xrdesk.browser/com.xrdesk.BrowserActivity' <<<"$activities"
 }
 wait_for "unplug invalidated the browser window" no_glasses
 device emu multidisplay add 1 1920 1080 160 0
@@ -97,11 +98,15 @@ start_desk &
 desk_start=$!
 start_browser
 wait "$desk_start"
-wait_for "simultaneous launch elected only one host" host_count 1
+wait_for "simultaneous launch created only one host" host_count 1
 # The launcher requests race for phone focus too. Bring Browser forward to exercise its lease.
 start_browser
 wait_for "browser obtained both windows after concurrent start" browser_on_displays
-device shell am broadcast -a com.xrdesk.CMD -p "$DESK" --es cmd start
+# Android can defer MainActivity.onCreate when Browser wins the launch race.
+# Bring Desk forward once so its dynamic receiver exists before testing handoff.
+start_desk
+start_browser
+wait_for "browser regained both displays before release" browser_on_displays
 wait_for "bringing Browser forward still uses one host" host_count 1
 device shell am broadcast -a com.xrdesk.CMD -p "$BROWSER" --es cmd desk
 wait_for "browser release returned secondary display to Desk" desk_on_glasses

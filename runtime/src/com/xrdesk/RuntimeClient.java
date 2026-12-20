@@ -4,11 +4,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.os.Build;
-import java.util.ArrayList;
-import java.util.List;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -29,15 +25,13 @@ final class RuntimeClient {
     interface Listener {
         void target(int display, boolean stereo);
         void unavailable(String reason);
-        default void settingsChanged() {}
         default void compositorChanged(int outputGeneration, boolean visible) {}
     }
 
     private final Context context;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final IBinder token = new Binder();
-    private final Connection local;
-    private final List<Connection> peers = new ArrayList<>();
+    private final Connection connection;
     private final boolean immersive;
     private final boolean composited;
     private final IDisplayAssistant displayAssistant;
@@ -53,10 +47,8 @@ final class RuntimeClient {
     private int display = -1;
     private boolean stereo;
     private long waitingSince;
-    private long nextSettingsSync;
     private int outputGeneration = -1;
     private boolean visible;
-    private final InputSettings settings;
 
     RuntimeClient(Context context, boolean immersive, boolean stereo, Listener listener) {
         this(context, immersive, stereo, false, null, listener);
@@ -74,19 +66,9 @@ final class RuntimeClient {
         this.composited = composited;
         this.displayAssistant = displayAssistant;
         requestedStereo = stereo;
-        settings = new InputSettings(context);
         this.listener = listener;
-        String own = context.getPackageName();
-        local = new Connection(new ComponentName(own, XrRuntimeService.class.getName()));
-        local.bind();
-        PackageManager packages = context.getPackageManager();
-        for (ResolveInfo service : packages.queryIntentServices(new Intent(HOST_ACTION), 0)) {
-            String pkg = service.serviceInfo.packageName;
-            if (own.equals(pkg) || packages.checkSignatures(own, pkg) != PackageManager.SIGNATURE_MATCH) continue;
-            Connection peer = new Connection(new ComponentName(pkg, service.serviceInfo.name));
-            peers.add(peer);
-            peer.bind();
-        }
+        connection = new Connection(new ComponentName(DESK, DESK + ".XrRuntimeService"));
+        connection.bind();
         waitingSince = SystemClock.uptimeMillis();
         handler.post(poll);
     }
@@ -95,6 +77,18 @@ final class RuntimeClient {
         final ComponentName component;
         IXrRuntime runtime;
         boolean bound;
+        int retries;
+        final Runnable retry = () -> {
+            if (!closed && runtime == null) {
+                unbind();
+                bind();
+            }
+        };
+
+        void scheduleRetry() {
+            if (closed || retries >= 4 || handler.hasCallbacks(retry)) return;
+            handler.postDelayed(retry, 500L << retries++);
+        }
 
         Connection(ComponentName component) { this.component = component; }
 
@@ -104,23 +98,31 @@ final class RuntimeClient {
                 int flags = Context.BIND_AUTO_CREATE;
                 if (composited && Build.VERSION.SDK_INT >= 34) flags |= Context.BIND_ALLOW_ACTIVITY_STARTS;
                 bound = context.bindService(intent, this, flags);
+                if (!bound) scheduleRetry();
             } catch (SecurityException denied) {
-                android.util.Log.w(XrRuntimeService.TAG, "Cannot bind " + component, denied);
+                android.util.Log.w("XrRuntime", "Cannot bind " + component, denied);
             }
         }
 
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            handler.removeCallbacks(retry);
+            retries = 0;
             runtime = IXrRuntime.Stub.asInterface(service);
         }
 
-        @Override public void onServiceDisconnected(ComponentName name) { runtime = null; }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            runtime = null;
+            waitingSince = SystemClock.uptimeMillis();
+        }
 
         @Override public void onBindingDied(ComponentName name) {
             unbind();
-            if (!closed) bind();
+            waitingSince = SystemClock.uptimeMillis();
+            scheduleRetry();
         }
 
         void unbind() {
+            handler.removeCallbacks(retry);
             if (bound) context.unbindService(this);
             bound = false;
             runtime = null;
@@ -130,21 +132,16 @@ final class RuntimeClient {
     private void poll() {
         if (closed) return;
         try {
-            if (host == null || !host.isHost()) {
+            if (host != connection.runtime) {
                 registered = false;
-                host = existingHost();
-                if (host == null && local.runtime != null && local.runtime.acquireHost()) host = local.runtime;
+                host = connection.runtime;
             }
             if (host == null) {
-                if (SystemClock.uptimeMillis() - waitingSince > 5_000) fail("无法连接眼镜 Runtime 宿主");
-            } else if (host.version() != XrRuntimeService.VERSION) {
+                if (SystemClock.uptimeMillis() - waitingSince > 12_500) fail("无法连接 XR Desk，请安装或打开兼容版本后重试");
+            } else if (host.version() != IXrRuntime.VERSION) {
                 fail("Runtime 版本不匹配，请更新 XR 应用");
             } else {
                 long now = SystemClock.uptimeMillis();
-                if (now >= nextSettingsSync) {
-                    nextSettingsSync = now + 500;
-                    if (settings.merge(host.syncSettings(settings.snapshot()))) listener.settingsChanged();
-                }
                 Bundle state = host.target(token);
                 boolean ownsSession = state.getBoolean("registered");
                 if (registered && !ownsSession) {
@@ -224,16 +221,13 @@ final class RuntimeClient {
         if (!closed) handler.postDelayed(poll, immersive && display >= 0 ? 25 : 120);
     }
 
-    private IXrRuntime existingHost() throws RemoteException {
-        for (Connection peer : peers) {
-            if (peer.runtime != null && peer.runtime.isHost()) return peer.runtime;
-        }
-        return null;
-    }
-
     private void fail(String reason) {
         close();
         listener.unavailable(reason);
+    }
+
+    Surface emulatorOutput() throws RemoteException {
+        return host.emulatorOutput(token).getParcelable("output");
     }
 
     String pose() { return pose; }
@@ -276,11 +270,11 @@ final class RuntimeClient {
         if (closed) return;
         closed = true;
         handler.removeCallbacks(poll);
+        handler.removeCallbacks(connection.retry);
         try { if (host != null) host.releaseSession(token); }
         catch (RemoteException ignored) {}
         Runnable unbind = () -> {
-            for (Connection peer : peers) peer.unbind();
-            local.unbind();
+            connection.unbind();
         };
         // Hold the host binding while it completes an asynchronous SBS reversal.
         if (immersive && host != null) handler.postDelayed(unbind, 25_000);

@@ -16,7 +16,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.IntPredicate;
 
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
 import io.github.muntashirakon.adb.AdbStream;
@@ -65,11 +64,7 @@ final class WirelessBackAccess {
     }
 
     private static void connectBackHelper(Context context, int manualPort) throws Exception {
-        int port = manualPort > 0 ? manualPort : LocalAdbDiscovery.find(context, CONNECT_SERVICE,
-                new IntPredicate() {
-                    @Override public boolean test(int port) { return isListening(port); }
-                });
-        if (port == 0) throw new IOException("Wireless debugging port not discovered");
+        int port = manualPort > 0 ? manualPort : findConnectionPort(context);
         String command;
         try (InputStream script = context.getResources().openRawResource(R.raw.start_back_helper);
              Scanner text = new Scanner(script, "UTF-8").useDelimiter("\\A")) {
@@ -90,6 +85,25 @@ final class WirelessBackAccess {
             }
         }
         throw new IOException("ADB shell closed before the Back helper registered");
+    }
+
+    private static int findConnectionPort(Context context) throws Exception {
+        int port = LocalAdbDiscovery.find(context, CONNECT_SERVICE, WirelessBackAccess::isListening);
+        if (port == 0) throw new IOException("Wireless debugging port not discovered");
+        return port;
+    }
+
+    static void grantRecovery(Context context) throws Exception {
+        int port = findConnectionPort(context);
+        try (Connection client = new Connection(context)) {
+            if (!client.connect(LOCALHOST, port)) throw new IOException("Unable to connect to local ADB");
+            try (AdbStream stream = client.openStream(
+                    "shell:pm grant com.xrdesk android.permission.WRITE_SECURE_SETTINGS");
+                 Scanner output = new Scanner(stream.openInputStream(), "UTF-8")) {
+                while (output.hasNextLine()) Log.i("XRDeskBack", output.nextLine());
+                if (output.ioException() != null) throw output.ioException();
+            }
+        }
     }
 
     private static boolean isListening(int port) {

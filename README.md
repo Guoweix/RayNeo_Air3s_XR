@@ -17,7 +17,7 @@
 | [XR Desk · XRDesk.apk](https://github.com/Guoweix/RayNeo_Air3s_XR/releases/download/0.1.0/XRDesk.apk) | 在眼镜里打开 Android 应用、管理工作区和截屏 |
 | [VR 浏览器 · VRBrowser.apk](https://github.com/Guoweix/RayNeo_Air3s_XR/releases/download/0.1.0/VRBrowser.apk) | 直接上网，体验兼容的 WebXR 页面和立体视频 |
 
-两个 APK 可以单独安装。想从 Desk 打开 VR 浏览器时，请把两个应用装在同一台手机上。版本说明和校验文件见 [0.1.0 Release](https://github.com/Guoweix/RayNeo_Air3s_XR/releases/tag/0.1.0)。
+Desk 可以单独使用。VR 浏览器可从手机桌面直接启动，使用眼镜需要同一批次的 Desk 提供 Runtime。版本说明和校验文件见 [0.1.0 Release](https://github.com/Guoweix/RayNeo_Air3s_XR/releases/tag/0.1.0)。
 
 ## 第一次使用
 
@@ -46,7 +46,7 @@
 | **无线调试与配对通知** | 在 Desk 的「设置 → 无线 ADB」中配对。Android 12 起可用副屏返回助手，Android 13 起可试用固定 SBS。两个功能共用一次配对。Android 13 或以上的配对通知需要通知权限。 |
 
 - **重开 XR Desk 后又提示无障碍**。看到「已启用，等待系统连接」时，保持系统开关开启，服务接回后面板会自动更新。若系统设置里的 XR Desk Input 开关已经关闭，需手动重新启用。Android 14 在「强行停止」应用时会清除这项启用记录。[Android 14 系统实现](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-14.0.0_r1/services/accessibility/java/com/android/server/accessibility/AccessibilityManagerService.java#L740-L771)
-- **小米从最近任务划卡后恢复无障碍**。先在系统设置启用 XR Desk Input，再打开 XR Desk 的「划卡后自动恢复无障碍」。此选项默认关闭，需用电脑一次性授权：`adb shell pm grant com.xrdesk android.permission.WRITE_SECURE_SETTINGS`。部分澎湃 OS 设备还需在开发者选项开启「USB 调试（安全设置）」才能授权。此功能在从手机桌面重开时检查上一次退出是否为小米的划卡清理，只恢复先前已连接的 XR Desk Input。副屏返回助手的配对和授权独立于此选项。
+- **小米从最近任务划卡后恢复无障碍**。先在系统设置启用 XR Desk Input，再打开 XR Desk 的「划卡后自动恢复无障碍」。此选项默认关闭，在 XR Desk 完成无线 ADB 配对后，可直接在 Desk 或 VR 浏览器的设置中点击「授权划卡恢复」，查看恢复权限是否已授予。也可用电脑一次性授权：`adb shell pm grant com.xrdesk android.permission.WRITE_SECURE_SETTINGS`。部分澎湃 OS 设备还需在开发者选项开启「USB 调试（安全设置）」才能授权。此功能在从手机桌面重开时检查上一次退出是否为小米的划卡清理，只恢复先前已连接的 XR Desk Input。副屏返回助手的配对和授权独立于此选项。
 - **眼镜没有出画面**。先确认同一台手机和线材能让眼镜显示手机画面，再重连并打开应用。
 - **三指手势没反应**。检查系统是否抢占了手势。小米手机可在「系统设置 → 更多设置 → 快捷手势」检查三指下滑截屏和三指长按区域截屏。
 - **网页进不了 VR**。此版本支持部分 WebXR API 和立体视频，效果取决于网站和播放器。第三方原生 VR APK 暂不支持直接运行。
@@ -85,4 +85,4 @@ XR Ctrl 调试工具可以单独构建。运行 `bash apps/xr-ctrl/build.sh`，A
 | [drivers/rayneo](drivers/rayneo/) | 雷鸟 USB HID 收发、指令及传感器数据包解析 |
 | [tests](tests/) | 工作区、Runtime 和浏览器的模拟器回归 |
 
-Desk 和浏览器在构建时各自编入 Runtime 和雷鸟驱动。XR Ctrl 直接调用驱动层。模拟器配置与测试命令见 [开发与测试说明](docs/EMULATOR.md)。
+两个应用共用 Runtime 客户端，Desk 独占 Runtime 宿主和眼镜驱动。接入方式见 [Runtime 架构](docs/RUNTIME.md)。XR Ctrl 直接调用驱动层。模拟器配置与测试命令见 [开发与测试说明](docs/EMULATOR.md)。

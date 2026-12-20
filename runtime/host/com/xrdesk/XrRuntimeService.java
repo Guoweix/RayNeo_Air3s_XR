@@ -15,9 +15,6 @@ import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -25,14 +22,10 @@ import java.util.concurrent.Executors;
 
 public final class XrRuntimeService extends Service {
     static final String TAG = "XrRuntime";
-    static final int VERSION = 6;
     static final String BIND_PERMISSION = "com.xrdesk.permission.XR_RUNTIME";
-    static final int HOST_PORT = 34873;
     private static volatile XrRuntimeService outputHost;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService modeWorker = Executors.newSingleThreadExecutor();
-    private ServerSocket ownership;
-    private InputSettings inputSettings;
     private Lease desk;
     private Lease xrApp;
     private final Map<IBinder, Lease> composited = new HashMap<>();
@@ -77,6 +70,8 @@ public final class XrRuntimeService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        outputHost = this;
+        Log.i(TAG, "host=" + getPackageName());
         getSystemService(DisplayManager.class).registerDisplayListener(displayObserver, handler);
     }
     private String error;
@@ -110,12 +105,15 @@ public final class XrRuntimeService extends Service {
     private final IXrRuntime.Stub binder = new IXrRuntime.Stub() {
         @Override public int version() { return VERSION; }
 
-        @Override public boolean isHost() {
-            synchronized (XrRuntimeService.this) { return ownership != null; }
-        }
-
-        @Override public boolean acquireHost() {
-            return claimHost();
+        @Override public Bundle emulatorOutput(IBinder token) {
+            synchronized (XrRuntimeService.this) {
+                if (!PhoneGyroMouse.isEmulator() || getCallingUid() != android.os.Process.myUid()
+                        || findLease(token, getCallingUid()) == null) throw new SecurityException();
+                Bundle result = new Bundle();
+                android.view.SurfaceView view = outputView();
+                if (view != null) result.putParcelable("output", view.getHolder().getSurface());
+                return result;
+            }
         }
 
         @Override public boolean requestSession(IBinder token, boolean immersive, boolean stereo, int previousMode) {
@@ -161,16 +159,8 @@ public final class XrRuntimeService extends Service {
             }
         }
 
-        @Override public Bundle syncSettings(Bundle settings) {
-            synchronized (XrRuntimeService.this) {
-                if (ownership == null) return new Bundle();
-                inputSettings.merge(settings);
-                return inputSettings.snapshot();
-            }
-        }
-
         @Override public void simulatedPose(int operation, float yaw, float pitch, float roll) {
-            if (!PhoneGyroMouse.isEmulator() || !isHost()) return;
+            if (!PhoneGyroMouse.isEmulator()) return;
             if (operation == 0) HeadPoseBridge.INSTANCE.inject(yaw, pitch, roll);
             else if (operation == 1) HeadPoseBridge.INSTANCE.clearFake();
             else if (operation == 2) HeadPoseBridge.INSTANCE.logStatus();
@@ -212,29 +202,8 @@ public final class XrRuntimeService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return binder; }
 
-    private synchronized boolean claimHost() {
-        if (ownership != null) return true;
-        try {
-            ServerSocket candidate = new ServerSocket();
-            try {
-                candidate.bind(new InetSocketAddress("127.0.0.1", HOST_PORT));
-            } catch (IOException failure) {
-                candidate.close();
-                return false;
-            }
-            ownership = candidate;
-            outputHost = this;
-            inputSettings = new InputSettings(this);
-            Log.i(TAG, "host=" + getPackageName());
-            return true;
-        } catch (IOException failure) {
-            Log.w(TAG, "Runtime arbitration unavailable", failure);
-            return false;
-        }
-    }
-
     private synchronized boolean request(IBinder token, int uid, boolean immersive, boolean stereo, int previousMode) {
-        if (ownership == null || token == null || !composited.isEmpty()
+        if (token == null || !composited.isEmpty()
                 || handler.hasCallbacks(releaseIdleOutput)) return false;
         Lease current = immersive ? xrApp : desk;
         if (current != null && current.token.equals(token) && current.uid == uid) return true;
@@ -354,7 +323,7 @@ public final class XrRuntimeService extends Service {
 
     private synchronized boolean requestComposited(IBinder token, int uid, boolean stereo,
             IDisplayAssistant assistant) {
-        if (ownership == null || token == null || desk != null || xrApp != null || restoring) return false;
+        if (token == null || desk != null || xrApp != null || restoring) return false;
         if (composited.containsKey(token)) return findComposited(token, uid) != null;
         Lease lease = new Lease(token, uid, stereo);
         try {
@@ -744,11 +713,7 @@ public final class XrRuntimeService extends Service {
         watchDisplayAssistant(null);
         handler.removeCallbacksAndMessages(null);
         modeWorker.shutdownNow();
-        if (ownership != null) {
-            if (outputHost == this) outputHost = null;
-            try { ownership.close(); } catch (IOException ignored) {}
-            ownership = null;
-        }
+        if (outputHost == this) outputHost = null;
         super.onDestroy();
     }
 
