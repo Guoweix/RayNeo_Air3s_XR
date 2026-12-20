@@ -705,10 +705,75 @@ public final class WorkspaceChecks extends Instrumentation {
         }
     }
 
+    private void setAutoKeyboard(boolean enabled) throws Exception {
+        tapPhoneControl("设置");
+        awaitNode(0, "XR Desk 设置");
+        String label = "自动弹出手机键盘";
+        Point size = new Point();
+        getTargetContext().getSystemService(DisplayManager.class).getDisplay(0).getRealSize(size);
+        for (int i = 0; i < 3 && findNode(0, label) == null; i++) {
+            shell("input -d 0 swipe 20 " + size.y * 4 / 5 + " 20 " + size.y / 4 + " 120");
+            automation.waitForIdle(450, 3000);
+        }
+        awaitNode(0, label);
+        if (findNode(0, label).isChecked() != enabled) tapPhoneControl(label);
+        await("automatic keyboard setting", () -> findNode(0, label) != null
+                && findNode(0, label).isChecked() == enabled);
+        tapPhoneControl("返回触控板");
+        awaitNode(0, "XR 触控板");
+    }
+
+    private void checkAutoKeyboard() throws Exception {
+        setAutoKeyboard(true);
+        try {
+            awaitImeAllowed();
+            launchFromGrid("XR Alpha");
+            await("workspace transition complete", () -> onMain(() -> !session.isTransitioning()));
+            automation.waitForIdle(350, 4000);
+            Rect bounds = awaitNode(glasses, "ABCD");
+            cursor(bounds.centerX(), bounds.centerY());
+            phoneOrigin(0, 0);
+            tapPhone();
+            verifyOpenIme("automatic native keyboard");
+            tapBackOnPhone();
+            await("automatic keyboard dismissed", () ->
+                    !shell("dumpsys input_method").contains("mInputShown=true"));
+            SystemClock.sleep(600);
+            require(findEditableOnGlasses() != null && findEditableOnGlasses().isFocused(),
+                    "Dismissing the keyboard left the editor");
+        } finally {
+            setAutoKeyboard(false);
+        }
+        await("manual keyboard mode restored", () -> onMain(() ->
+                XrInputService.get().getSoftKeyboardController().getShowMode())
+                == android.accessibilityservice.AccessibilityService.SHOW_MODE_HIDDEN);
+        passed("automatic phone keyboard, two-finger dismissal and manual mode restoration");
+    }
+
     private void checkInputScenarios() throws Exception {
-        launchFromGrid("XR Alpha");
+        checkAutoKeyboard();
         checkPhoneTextInput("native", null, "ABCD");
-        shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk.browser --es cmd desk");
+        setAutoKeyboard(true);
+        try {
+            awaitImeAllowed();
+            Rect bounds = awaitNode(glasses, "ABzCD");
+            cursor(bounds.centerX(), bounds.centerY());
+            phoneOrigin(0, 0);
+            tapPhone();
+            SystemClock.sleep(1600);
+            if (!shell("dumpsys input_method").contains("mInputShown=true")) {
+                // The first touch after leaving settings may only restore the app's IME focus.
+                tapPhone();
+            }
+            verifyOpenIme("switch mode with open editor");
+            tapBackOnPhone();
+            await("keyboard dismissed after mode switch", () ->
+                    !shell("dumpsys input_method").contains("mInputShown=true"));
+        } finally {
+            setAutoKeyboard(false);
+        }
+        passed("automatic keyboard after switching modes with an open editor");
+        tapPhoneControl("打开桌面");
         await("drawer after the native editor", this::drawerVisible);
         launchBrowserFromGrid();
         openAddressForInputCheck(BUNDLED_HOME);

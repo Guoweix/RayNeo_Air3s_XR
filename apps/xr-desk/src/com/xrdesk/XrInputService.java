@@ -125,6 +125,13 @@ public class XrInputService extends AccessibilityService {
         if (controls != null) controls.glassesFocusChanged();
     }
 
+    boolean phoneKeyboardVisible() {
+        for (AccessibilityWindowInfo window : getWindows()) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return true;
+        }
+        return false;
+    }
+
     void deferSoftKeyboard(boolean defer) {
         SoftKeyboardController keyboard = getSoftKeyboardController();
         if (defer && previousKeyboardMode == null) {

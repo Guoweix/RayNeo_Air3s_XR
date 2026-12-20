@@ -23,6 +23,8 @@ import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import com.xrdesk.GestureBindings.Action;
 import com.xrdesk.GestureBindings.Gesture;
@@ -94,6 +96,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     private Button screenshotButton;
     private boolean takingScreenshot;
     private boolean phoneResumed;
+    private boolean autoKeyboard;
     private boolean keyboardRequested;
     private boolean restoringNativeEditor;
     private float editorX, editorY;
@@ -339,9 +342,31 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
             gyroEnabled = enabled;
             refreshControls();
         });
+        addKeyboardSettings();
         gyroEnabled = globalSettings.gyroEnabled();
         setContentView(panel);
         refreshControls();
+    }
+
+    private void addKeyboardSettings() {
+        android.content.SharedPreferences prefs = getSharedPreferences("desk-input", MODE_PRIVATE);
+        autoKeyboard = prefs.getBoolean("auto-keyboard", false);
+        LinearLayout card = panel.appendSettingsGroup("文字输入");
+        Switch toggle = new Switch(this);
+        toggle.setText("自动弹出手机键盘");
+        toggle.setTextColor(PhoneControlPanel.TEXT);
+        toggle.setTextSize(16);
+        toggle.setMinHeight(Math.round(48 * getResources().getDisplayMetrics().density));
+        toggle.setChecked(autoKeyboard);
+        toggle.setOnCheckedChangeListener((button, checked) -> {
+            autoKeyboard = checked;
+            prefs.edit().putBoolean("auto-keyboard", checked).apply();
+            clearInputSelection();
+        });
+        card.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(PhoneControlPanel.label(this,
+                "开启后，眼镜中的应用可直接唤起手机键盘。关闭时，先定位光标，再点手机上的「输入」。",
+                14, 0xffa6b8ca));
     }
 
     @Override public void globalPreferencesChanged() {
@@ -992,12 +1017,23 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         // The touchpad must stay touchable without taking keyboard focus from the glasses.
         int focusFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
-        getWindow().setFlags(ready && phoneResumed ? focusFlags : 0, focusFlags);
+        // Terminals may request an IME without exposing an editable accessibility node.
+        boolean keepFocus = ready || (autoKeyboard && targetDisplayId > 0 && !settingsOpen);
+        getWindow().setFlags(keepFocus && phoneResumed ? focusFlags : 0, focusFlags);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && settingsOpen) updateKeyboardMode();
     }
 
     private void updateKeyboardMode() {
+        // Releasing SHOW_MODE_HIDDEN before settings takes focus can reopen
+        // the previous glasses editor's keyboard over the settings page.
+        if (settingsOpen && phoneResumed && targetDisplayId > 0 && !hasWindowFocus()) return;
         XrInputService service = XrInputService.get();
-        if (service != null) service.deferSoftKeyboard(phoneResumed && !settingsOpen && targetDisplayId > 0 && !keyboardRequested);
+        if (service != null) service.deferSoftKeyboard(phoneResumed && !settingsOpen
+                && targetDisplayId > 0 && !autoKeyboard && !keyboardRequested);
     }
 
     private void clearInputSelection() {
@@ -1074,7 +1110,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         float x = editorX;
         float y = editorY;
         restoringNativeEditor = true;
-        keyboardRequested = true;
+        keyboardRequested = !autoKeyboard;
         updateKeyboardMode();
         Log.i(TAG, "Requesting system keyboard for the original editor on display " + display);
         Runnable cancel = new Runnable() {
@@ -1236,6 +1272,13 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     }
 
     private void handleBack() {
+        XrInputService input = XrInputService.get();
+        if (autoKeyboard && targetDisplayId > 0 && input != null && input.phoneKeyboardVisible()) {
+            // Android consumes Back in the visible IME before the app. Toggling
+            // SHOW_MODE_HIDDEN here would restore the pending show request.
+            input.globalBack();
+            return;
+        }
         if (restoringNativeEditor) {
             clearInputSelection();
             return;
