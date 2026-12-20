@@ -6,7 +6,6 @@
 <title>180° Stereo Video</title>
 <link rel="stylesheet" href="/test.css">
 <script src="/benchmark.js" defer></script>
-<script src="/stereo-page.js" defer></script>
 </head>
 <body>
 <main>
@@ -18,15 +17,5 @@
   <p><a href="/index.html">Back to browser</a></p>
 </main>
 <canvas id="output" hidden></canvas>
-<div id="video-controls" class="video-controls" hidden>
-  <output id="video-time" aria-live="off">0:00 / --:--</output>
-  <div class="video-actions">
-    <button id="rewind" disabled aria-label="后退 15 秒">−15 秒</button>
-    <button id="pause" disabled>暂停</button>
-    <button id="forward" disabled aria-label="前进 15 秒">+15 秒</button>
-    <button id="mute">打开声音</button>
-    <button id="exit">Exit VR</button>
-  </div>
-</div>
 </body>
 </html>

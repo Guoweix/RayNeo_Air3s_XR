@@ -98,6 +98,7 @@ public final class BrowserActivity extends Activity {
     private JavaScriptReplyProxy presentationReply;
     private boolean waitingForStereo;
     private boolean immersiveOutput;
+    private boolean immersiveVideo;
     private StereoBrowserLayout browserLayout;
     private LinearLayout browserContent;
     private final Runnable completePresentation = this::completePresentation;
@@ -1159,6 +1160,8 @@ public final class BrowserActivity extends Activity {
     }
 
     void displayModeChanged(boolean stereo) {
+        // The phone panel was cleared when parking the live WebView.
+        controls.setImmersiveVideo(immersiveVideo);
         this.stereo = stereo;
         browserLayout.setMirroring(stereo && !immersiveOutput);
         View decor = getWindow().getDecorView();
@@ -1195,6 +1198,7 @@ public final class BrowserActivity extends Activity {
             pointer.invalidateSelf();
             if (presentationView == tab.external) enterExternalImmersive(tab);
             else setBrowserChromeVisible(false);
+            if (videoPage(tab)) setImmersiveVideo(true);
         }
         if (!browserLayout.isFullWidth()) {
             ui.postDelayed(completePresentation, 32);
@@ -1218,9 +1222,18 @@ public final class BrowserActivity extends Activity {
         if (externalImmersive) exitExternalImmersive();
         else setBrowserChromeVisible(true);
         immersiveOutput = false;
+        setImmersiveVideo(false);
         browserLayout.setMirroring(stereo);
         pointer.invalidateSelf();
         controls.requestStereo(false);
+    }
+
+    void requestVideoExit() {
+        WebView view = presentationView;
+        if (view == null) return;
+        view.evaluateJavascript("window.xrDeskEndSession?.()", ended -> {
+            if (presentationView == view) stopPresentation();
+        });
     }
 
     private void endPagePresentation() {
@@ -1241,7 +1254,6 @@ public final class BrowserActivity extends Activity {
         closeHistoryPanel();
         setBrowserChromeVisible(false);
         invalidatePhoneInput();
-        showExternalOverlay();
         Log.i(TAG, "External XR session started");
     }
 
@@ -1265,6 +1277,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void showExternalOverlay() {
+        if (externalOverlay != null && externalOverlay.getVisibility() == View.VISIBLE) return;
         if (externalOverlay == null) externalOverlay = buildExternalOverlay();
         externalOverlay.setAlpha(0f);
         externalOverlay.setVisibility(View.VISIBLE);
@@ -1274,6 +1287,16 @@ public final class BrowserActivity extends Activity {
 
     private void hideExternalOverlay() {
         if (externalOverlay != null) externalOverlay.setVisibility(View.GONE);
+    }
+
+    private void setImmersiveVideo(boolean active) {
+        if (active == immersiveVideo) return;
+        immersiveVideo = active;
+        if (!active && externalVideoSession(tab)) {
+            tab.external.evaluateJavascript("window.xrDeskVideoFov?.(null)", null);
+        }
+        pointer.invalidateSelf();
+        controls.setImmersiveVideo(active);
     }
 
     private FrameLayout buildExternalOverlay() {
@@ -1631,6 +1654,7 @@ public final class BrowserActivity extends Activity {
     private final int[] pointerOrigin = new int[2];
     private final android.graphics.drawable.Drawable pointer = new android.graphics.drawable.Drawable() {
         @Override public void draw(Canvas canvas) {
+            if (immersiveVideo) return;
             browserContent.getLocationInWindow(pointerOrigin);
             boolean stereoPointer = stereo && immersiveOutput;
             float converge = stereoPointer ? UI_CONVERGENCE / 2f : 0;
@@ -1788,7 +1812,7 @@ public final class BrowserActivity extends Activity {
             "const eligible=[...document.querySelectorAll('video')].filter(v=>!v.error && v.videoWidth>0);"
             + "const playing=eligible.filter(v=>!v.paused && !v.ended);"
             + "const video=playing.length===1?playing[0]:eligible.length===1?eligible[0]:null;"
-            + "if(!video)return null;";
+            + "if(!video)return playing.length>1?{ambiguous:true}:null;";
 
     private final Runnable mediaPoll = new Runnable() {
         @Override public void run() {
@@ -1798,7 +1822,9 @@ public final class BrowserActivity extends Activity {
             if (external || videoPage(owner)) {
                 WebView view = external ? owner.external : owner.web;
                 String script = external ? "(()=>{" + SELECT_EXTERNAL_VIDEO
-                        + "return {paused:video.paused||video.ended,position:video.currentTime,"
+                        + "return {paused:video.paused||video.ended,muted:video.muted,position:video.currentTime,"
+                        + "rate:video.playbackRate,width:video.videoWidth,height:video.videoHeight,"
+                        + "fov:window.xrDeskVideoFov?.(),"
                         + "duration:Number.isFinite(video.duration)?video.duration:0,"
                         + "seekable:video.seekable.length>0};})()"
                         : "window.xrDeskVideo?.state() ?? null";
@@ -1809,6 +1835,12 @@ public final class BrowserActivity extends Activity {
                     if (result != null && !"null".equals(result)) {
                         try { state = new JSONObject(result); } catch (JSONException ignored) {}
                     }
+                    if (external) {
+                        setImmersiveVideo(state != null);
+                        if (immersiveVideo) hideExternalOverlay();
+                        else showExternalOverlay();
+                    }
+                    if (state != null && state.optBoolean("ambiguous")) state = null;
                     controls.videoState(state);
                 });
             } else {
@@ -1830,6 +1862,12 @@ public final class BrowserActivity extends Activity {
     void videoCommand(String command, float value) {
         BrowserTab owner = tab;
         if (!resumed || !Float.isFinite(value)) return;
+        if ("fov".equals(command)) {
+            if (immersiveVideo && (videoPage(owner) || externalVideoSession(owner))) {
+                owner.active.evaluateJavascript("window.xrDeskVideoFov?.(" + value + ")", null);
+            }
+            return;
+        }
         if (videoPage(owner)) {
             owner.web.evaluateJavascript("window.xrDeskVideo?.command(" + JSONObject.quote(command) + "," + value + ")", null);
             return;
@@ -1842,6 +1880,13 @@ public final class BrowserActivity extends Activity {
                 return;
             case "pause":
                 operation = "video.pause();";
+                break;
+            case "mute":
+                operation = "video.muted=!video.muted;";
+                break;
+            case "rate":
+                if (value < 0.5f || value > 2f) return;
+                operation = "video.playbackRate=" + value + ";";
                 break;
             case "absolute":
             case "relative":

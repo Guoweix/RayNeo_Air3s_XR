@@ -825,7 +825,7 @@ public final class WorkspaceChecks extends Instrumentation {
             checkBrowserPhoneEditor();
             return;
         }
-        if ("video-mode".equals(browserFeature)) {
+        if ("video-mode".equals(browserFeature) || "video-rate".equals(browserFeature)) {
             checkVideoDisplayMode();
             return;
         }
@@ -1046,7 +1046,11 @@ public final class WorkspaceChecks extends Instrumentation {
         require(findNode(0, "播放进度") == null, "Inactive video exposed playback controls");
         tapPhoneControl("设置");
         awaitNode(0, "VR 浏览器设置");
-        awaitNode(0, "陀螺仪灵敏度");
+        awaitNode(0, "XR Desk Input 已启用");
+        awaitNode(0, "配对通知设置");
+        scrollToSetting(GYRO_SWITCH);
+        scrollToSetting("陀螺仪灵敏度");
+        scrollToSetting("浏览器视频");
         require(findNode(0, "显示或隐藏触控板") == null, "Inactive video exposed settings");
         tapPhoneControl("关闭设置");
         click(glasses, "Play in VR");
@@ -1054,29 +1058,69 @@ public final class WorkspaceChecks extends Instrumentation {
         await("SBS video frame", 90_000, () -> videoLog().contains("first SBS frame 3840x1920"));
         awaitNode(0, "暂停");
         awaitNode(0, "播放进度");
+        awaitNode(0, "片源 3840×1920");
+        tapPhoneControl("倍速 1×");
+        tapPhoneControl("1.25×");
+        awaitNode(0, "倍速 1.25×");
+        tapPhoneControl("倍速 1.25×");
+        tapPhoneControl("1×");
+        awaitNode(0, "倍速 1×");
+        passed("video reported its source resolution and applied 1.25x and 1x on the media element");
+        if ("video-rate".equals(browserFeature)) return;
+        tapPhoneControl("暂停");
+        awaitNode(0, "播放");
+        Rect center = awaitNode(0, "居中");
+        Rect exit = awaitNode(0, "退出 VR");
+        Rect track = awaitNode(0, "播放进度");
+        Rect playback = awaitNode(0, "播放");
+        Rect angle = awaitNode(0, "水平视角");
+        awaitNode(0, "水平视角 120°");
+        require(angle.bottom < awaitNode(0, "片源 3840×1920").top && angle.right < exit.left,
+                "Video field of view must be separated from seek and exit");
+        shell("input -d 0 swipe " + (angle.right - angle.width() / 4) + " " + angle.centerY()
+                + " " + angle.centerX() + " " + angle.centerY() + " 450");
+        // Wait for the last injected motion event and two WebView state polls.
+        SystemClock.sleep(1000);
+        int draggedAngle = Math.round(findNode(0, "水平视角").getRangeInfo().getCurrent());
+        require(draggedAngle > 30 && draggedAngle < 120, "Drag did not narrow the video field of view");
+        awaitNode(0, "水平视角 " + draggedAngle + "°");
+        require(findNode(0, "播放") != null, "Changing video field of view resumed playback");
+        passed("VR180 field of view changed from 120 to " + draggedAngle + " degrees while paused");
+        require(exit.top > awaitNode(0, "截屏").bottom && exit.bottom < awaitNode(0, "XR 触控板").top,
+                "Exit VR needs space from the top actions and touchpad");
+        require(exit.bottom < track.top && awaitNode(0, "倍速 1×").bottom < track.top
+                && track.bottom < playback.top, "Seek bar overlaps adjacent controls");
+        require(center.top > playback.bottom && center.width() >= track.width(),
+                "Recenter must have its own full-width row below playback");
+        require(findNode(glasses, "Exit VR") == null && findNode(glasses, "退出 VR") == null,
+                "VR exit control appeared on the glasses during video");
+        tapPhoneControl("居中");
         tapPhoneControl("设置");
         awaitNode(0, "VR 浏览器设置");
         require(findNode(0, "XR 触控板") == null, "Touchpad was exposed behind settings");
+        scrollToSetting("显示或隐藏触控板");
         tapPhoneControl("显示或隐藏触控板");
         tapPhoneControl("关闭设置");
         awaitNode(0, "播放进度");
         require(findNode(0, "XR 触控板") == null, "Video settings did not hide the touchpad");
+        require(center.equals(awaitNode(0, "居中")), "Hiding the touchpad moved recenter");
         tapPhoneControl("设置");
+        scrollToSetting("显示或隐藏触控板");
         tapPhoneControl("显示或隐藏触控板");
         tapPhoneControl("关闭设置");
         awaitNode(0, "XR 触控板");
         passed("browser media controls and settings entered their shared panel slots");
-        tapPhoneControl("暂停");
-        awaitNode(0, "播放");
-        tapVideoControl("Exit VR");
+        tapPhoneControl("退出 VR");
         awaitBrowserWidth(1920);
         awaitNode(glasses, url);
         double pausedPosition = videoPositionAtSwitch("mono", true, 1);
+        require(findNode(0, "水平视角") == null, "Video angle slider remained in mono preview");
 
         click(glasses, "Play in VR");
         awaitBrowserWidth(3840);
-        awaitNode(glasses, "Exit VR");
+        awaitNode(0, "退出 VR");
         double restoredPosition = videoPositionAtSwitch("stereo", true, 1);
+        awaitNode(0, "水平视角 120°");
         require(pausedPosition > 0 && Math.abs(restoredPosition - pausedPosition) < 0.2,
                 "Paused video position changed across the display round trip");
         captureBrowserFeature("video-after-reentry");
@@ -1084,7 +1128,7 @@ public final class WorkspaceChecks extends Instrumentation {
 
         tapPhoneControl("播放");
         awaitNode(0, "暂停");
-        tapVideoControl("Exit VR");
+        tapPhoneControl("退出 VR");
         awaitBrowserWidth(1920);
         awaitNode(glasses, url);
         double playingPosition = videoPositionAtSwitch("mono", false, 1);
@@ -1108,7 +1152,7 @@ public final class WorkspaceChecks extends Instrumentation {
         awaitBrowserWidth(3840);
         await("community video first decoded SBS frame", 90_000, () ->
                 videoLog().contains("first SBS frame 3840x1920"));
-        awaitNode(glasses, "Exit VR");
+        awaitNode(0, "退出 VR");
         awaitNode(0, "播放进度");
         tapPhoneControl("设置");
         if (findNode(0, "快进步长：15 秒") != null) {
@@ -1121,7 +1165,7 @@ public final class WorkspaceChecks extends Instrumentation {
         awaitNode(0, "双指轻点播放或暂停：开");
         tapPhoneControl("关闭设置");
         tapBackOnPhone();
-        awaitNode(glasses, "播放");
+        awaitNode(0, "播放");
         await("video pause reached media element", () -> videoLog().contains("paused time="));
         tapPhoneControl("快进");
         await("forward seek landed", 100_000, () -> videoLog().contains("seek +5")
@@ -1130,32 +1174,32 @@ public final class WorkspaceChecks extends Instrumentation {
         await("backward seek landed", 100_000, () -> videoLog().contains("seek -5")
                 && videoLog().lines().filter(line -> line.contains("seek complete")).count() >= 2);
         captureBrowserFeature("video");
-        tapVideoControl("Exit VR");
+        tapPhoneControl("退出 VR");
         awaitBrowserWidth(1920);
         awaitNode(glasses, "已退出 VR");
         double pausedPosition = videoPositionAtSwitch("mono", true, 1);
         click(glasses, "Play in VR");
         awaitBrowserWidth(3840);
-        awaitNode(glasses, "Exit VR");
+        awaitNode(0, "退出 VR");
         double restoredPosition = videoPositionAtSwitch("stereo", true, 1);
         require(Math.abs(restoredPosition - pausedPosition) < 0.2,
                 "Paused video position changed across the display round trip");
-        awaitNode(glasses, "播放");
+        awaitNode(0, "播放");
         passed("SBS exited to mono and re-entered stereo at the same paused playback position");
 
         long priorPlays = videoLog().lines().filter(line -> line.contains("playing time=")).count();
         tapPhoneControl("播放");
-        awaitNode(glasses, "暂停");
+        awaitNode(0, "暂停");
         await("video resumed", () ->
                 videoLog().lines().filter(line -> line.contains("playing time=")).count() > priorPlays);
-        tapVideoControl("Exit VR");
+        tapPhoneControl("退出 VR");
         awaitBrowserWidth(1920);
         awaitNode(glasses, "Play in VR");
         awaitNode(glasses, "已退出 VR");
         videoPositionAtSwitch("mono", false, 1);
         awaitNode(0, "播放进度");
         awaitNode(0, "暂停");
-        tapBackOnPhone();
+        shell("input -d 0 keyevent KEYCODE_BACK");
         awaitNode(glasses, "XR Desk WebXR test");
         await("video panel unmounted after navigating away", () -> findNode(0, "播放进度") == null);
         passed("playing video remained playing in mono and controls followed the original page");
@@ -1177,7 +1221,7 @@ public final class WorkspaceChecks extends Instrumentation {
         await("public stereo video codec", 45_000, () ->
                 shell("logcat -d -s CCodec").contains("video/x-vnd.on2.vp8"));
         awaitBrowserWidth(3840);
-        awaitNode(glasses, "退出 VR");
+        awaitNode(0, "退出 VR");
         headCommand("head --ef yaw 0.0 --ef pitch 0.0 --ef roll 0.0");
         SystemClock.sleep(2_000);
         captureBrowserFeature("external-video-start");
@@ -1187,7 +1231,7 @@ public final class WorkspaceChecks extends Instrumentation {
         SystemClock.sleep(3_500);
         captureBrowserFeature("external-video-turned");
         headCommand("head_clear");
-        click(glasses, "退出 VR");
+        tapPhoneControl("退出 VR");
         await("returned to the public video page", () -> videoLog().contains("External XR session ended"));
         awaitBrowserWidth(1920);
         awaitNode(glasses, url);
@@ -1196,8 +1240,8 @@ public final class WorkspaceChecks extends Instrumentation {
         await("re-entered VR on the same page", () -> videoLog().lines()
                 .filter(line -> line.contains("External XR session started")).count() >= 2);
         awaitBrowserWidth(3840);
-        awaitNode(glasses, "退出 VR");
-        click(glasses, "退出 VR");
+        awaitNode(0, "退出 VR");
+        tapPhoneControl("退出 VR");
         awaitBrowserWidth(1920);
         awaitNode(glasses, url);
         passed("external HTTPS stereo video decoded in VR, returned to the page, and re-entered");
@@ -1239,12 +1283,6 @@ public final class WorkspaceChecks extends Instrumentation {
         passed("external immersive-vr page entered SBS and exited through the native overlay");
     }
 
-    private void tapVideoControl(String label) throws Exception {
-        Rect control = awaitNode(glasses, label);
-        cursor(control.centerX(), control.centerY());
-        Rect pad = awaitNode(0, "XR 触控板");
-        shell("input -d 0 tap " + pad.centerX() + " " + pad.centerY());
-    }
 
     private String videoLog() throws IOException {
         return shell("logcat -d -s XRDeskWebXR:I");

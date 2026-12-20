@@ -36,12 +36,19 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     private boolean fixedSbs;
     private BrowserActivity browser;
     private PhoneControlPanel panel;
-    private LinearLayout media, videoSettings;
+    private LinearLayout media, mediaTransport, videoSettings;
+    private Button centerVideo, exitVideo;
     private Touchpad touchpad;
     private TextView status;
-    private Button input, play, reset;
+    private Button input, play, mute, reset, speed;
+    private TextView videoResolution;
+    private static final float[] VIDEO_RATES = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f};
+    private double playbackRate = 1;
     private PhoneControlPanel.TopActions topActions;
     private SeekBar progress;
+    private LinearLayout angleRow;
+    private SeekBar angleSlider;
+    private TextView angleLabel;
     private boolean seeking;
     private boolean videoActive;
     private boolean paused;
@@ -360,6 +367,8 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         browser = null;
         launchDisplay = -1;
         launchToken = null;
+        videoState(null);
+        setImmersiveVideo(false);
         if (phoneResumed && !inWorkspace && !ending && readyDisplay >= 0) {
             handler.post(() -> {
                 if (launchDisplay < 0) attachDisplay(readyDisplay, readyStereo);
@@ -431,19 +440,44 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     }
 
     void videoState(JSONObject state) {
+        int angle = state == null ? 0 : state.optInt("fov");
+        boolean showAngle = centerVideo.getVisibility() == View.VISIBLE && angle >= 30 && angle <= 150;
+        showVideoAngle(showAngle);
+        if (showAngle && !angleSlider.isPressed()) {
+            angleSlider.setProgress(angle);
+        }
         boolean activeVideo = state != null;
         if (activeVideo != videoActive) {
             videoActive = activeVideo;
             updateMediaActions();
-            media.setVisibility(activeVideo ? View.VISIBLE : View.GONE);
+            mediaTransport.setVisibility(activeVideo ? View.VISIBLE : View.GONE);
             renderSettings();
         }
+        updateMediaVisibility();
         if (!activeVideo) return;
         paused = state.optBoolean("paused");
         play.setText(paused ? "播放" : "暂停");
+        mute.setText(state.optBoolean("muted") ? "打开声音" : "静音");
+        playbackRate = state.optDouble("rate", 1);
+        speed.setText("倍速 " + rateLabel(playbackRate));
+        int width = state.optInt("width");
+        int height = state.optInt("height");
+        videoResolution.setText(width > 0 && height > 0 ? "片源 " + width + "×" + height : "");
         duration = state.optDouble("duration", 0);
         progress.setEnabled(duration > 0 && state.optBoolean("seekable"));
         if (!seeking && duration > 0) progress.setProgress((int) (1_000 * state.optDouble("position", 0) / duration));
+    }
+
+    void setImmersiveVideo(boolean active) {
+        if (!active) showVideoAngle(false);
+        centerVideo.setVisibility(active ? View.VISIBLE : View.GONE);
+        exitVideo.setVisibility(active ? View.VISIBLE : View.GONE);
+        reset.setVisibility(active ? View.GONE : View.VISIBLE);
+        updateMediaVisibility();
+    }
+
+    private void updateMediaVisibility() {
+        media.setVisibility(videoActive || centerVideo.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
     }
 
     private void updateMediaActions() {
@@ -460,12 +494,63 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         actions.scene(handlers);
     }
 
+    private void showVideoAngle(boolean visible) {
+        angleRow.setVisibility(visible ? View.VISIBLE : View.GONE);
+        status.setVisibility(visible ? View.GONE : View.VISIBLE);
+    }
+
+    private void buildVideoAngle() {
+        angleRow = new LinearLayout(this);
+        angleRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        angleRow.setVisibility(View.GONE);
+        angleRow.setPadding(0, 0, dp(12), 0);
+        panel.addStatusReplacement(angleRow);
+        int gold = 0xffffc66d;
+        angleLabel = PhoneControlPanel.label(this, "水平视角 120°", 14, gold);
+        angleRow.addView(angleLabel, new LinearLayout.LayoutParams(dp(106), -2));
+        angleSlider = new SeekBar(this);
+        angleSlider.setContentDescription("水平视角");
+        angleSlider.setMin(30);
+        angleSlider.setMax(150);
+        angleSlider.setProgress(120);
+        android.content.res.ColorStateList tint = android.content.res.ColorStateList.valueOf(gold);
+        angleSlider.setProgressTintList(tint);
+        angleSlider.setThumbTintList(tint);
+        angleSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
+                angleLabel.setText("水平视角 " + value + "°");
+                if (user && browser != null) browser.videoCommand("fov", value);
+            }
+        });
+        angleRow.addView(angleSlider, new LinearLayout.LayoutParams(0, dp(48), 1));
+    }
+
     private void buildMedia() {
-        LinearLayout row = new LinearLayout(this);
-        button(row, "快退", () -> actions.send("video.step", -1, 0));
-        play = button(row, "播放", () -> actions.send("video.toggle"));
-        button(row, "快进", () -> actions.send("video.step", 1, 0));
-        media.addView(row);
+        buildVideoAngle();
+        boolean compact = getResources().getConfiguration().screenHeightDp < 480;
+        exitVideo = panel.addSecondRowAction("退出 VR", () -> {
+            if (browser != null) browser.requestVideoExit();
+        });
+        exitVideo.setVisibility(View.GONE);
+        exitVideo.setTextSize(13);
+        exitVideo.setTextColor(0xffffb4aa);
+        LinearLayout.LayoutParams exit = new LinearLayout.LayoutParams(dp(80), dp(48));
+        exit.topMargin = exit.bottomMargin = dp(compact ? 4 : 10);
+        exitVideo.setLayoutParams(exit);
+        media.setPadding(0, dp(compact ? 4 : 12), 0, 0);
+        mediaTransport = new LinearLayout(this);
+        mediaTransport.setOrientation(LinearLayout.VERTICAL);
+        mediaTransport.setVisibility(View.GONE);
+        media.addView(mediaTransport);
+        LinearLayout options = new LinearLayout(this);
+        options.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        videoResolution = PhoneControlPanel.label(this, "", 13, PhoneControlPanel.TEXT);
+        options.addView(videoResolution, new LinearLayout.LayoutParams(0, -2, 1.5f));
+        mute = button(options, "静音", () -> { if (browser != null) browser.videoCommand("mute", 0); });
+        speed = button(options, "倍速 1×", this::chooseVideoRate);
+        mediaTransport.addView(options);
         progress = new SeekBar(this);
         progress.setContentDescription("播放进度");
         progress.setMax(1_000);
@@ -479,7 +564,43 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
                 actions.send("video.seek", (float) (duration * bar.getProgress() / 1_000), 0);
             }
         });
-        media.addView(progress);
+        LinearLayout.LayoutParams track = new LinearLayout.LayoutParams(-1, dp(compact ? 48 : 56));
+        track.topMargin = track.bottomMargin = dp(compact ? 6 : 12);
+        mediaTransport.addView(progress, track);
+
+        LinearLayout row = new LinearLayout(this);
+        button(row, "快退", () -> actions.send("video.step", -1, 0));
+        play = button(row, "播放", () -> actions.send("video.toggle"));
+        button(row, "快进", () -> actions.send("video.step", 1, 0));
+        mediaTransport.addView(row);
+
+        centerVideo = PhoneControlPanel.button(this, "居中", 0xff73d3c8, 0xff122527, this::recenter);
+        centerVideo.setTextSize(18);
+        centerVideo.setVisibility(View.GONE);
+        LinearLayout.LayoutParams center = new LinearLayout.LayoutParams(-1, dp(compact ? 48 : 64));
+        center.topMargin = dp(compact ? 6 : 14);
+        media.addView(centerVideo, center);
+    }
+
+    private static String rateLabel(double rate) {
+        return new java.text.DecimalFormat("0.##",
+                java.text.DecimalFormatSymbols.getInstance(java.util.Locale.ROOT)).format(rate) + "×";
+    }
+
+    private void chooseVideoRate() {
+        BrowserActivity current = browser;
+        if (current == null || !videoActive) return;
+        String[] labels = new String[VIDEO_RATES.length];
+        int selected = -1;
+        for (int i = 0; i < VIDEO_RATES.length; i++) {
+            labels[i] = rateLabel(VIDEO_RATES[i]);
+            if (Math.abs(playbackRate - VIDEO_RATES[i]) < 0.001) selected = i;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("播放倍速")
+                .setSingleChoiceItems(labels, selected, (dialog, index) -> {
+                    if (browser == current && videoActive) current.videoCommand("rate", VIDEO_RATES[index]);
+                    dialog.dismiss();
+                }).setNegativeButton("取消", null).show();
     }
 
     private void renderSettings() {
@@ -580,6 +701,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         if (dismissEditor != null) dismissEditor.run();
         inputAvailable(false);
         videoState(null);
+        setImmersiveVideo(false);
     }
 
     private void finishSession() {
@@ -606,6 +728,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         if (dismissEditor != null) dismissEditor.run();
         inputAvailable(false);
         videoState(null);
+        setImmersiveVideo(false);
         if (closing != null) closing.finishAndRemoveTask();
     }
 

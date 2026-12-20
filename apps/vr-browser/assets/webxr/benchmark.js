@@ -3,15 +3,8 @@
 // Immersive Web community Equirect Video sample, packed left/right in one frame.
 const sampleUrl = 'https://d25a56pc18k0co.cloudfront.net/sloths_binaural_3840_180_3D-injected.mp4';
 const play = document.querySelector('#play');
-const exit = document.querySelector('#exit');
 const canvas = document.querySelector('#output');
 const main = document.querySelector('main');
-const controls = document.querySelector('#video-controls');
-const rewind = document.querySelector('#rewind');
-const pause = document.querySelector('#pause');
-const forward = document.querySelector('#forward');
-const mute = document.querySelector('#mute');
-const clock = document.querySelector('#video-time');
 const preview = document.querySelector('#video-preview');
 const video = preview.querySelector('video');
 video.crossOrigin = 'anonymous';
@@ -31,27 +24,6 @@ function report(message) {
     console.log('180 video: ' + message);
 }
 
-function formatTime(time) {
-    if (!Number.isFinite(time)) return '--:--';
-    const seconds = Math.floor(time);
-    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-}
-
-function refreshControls() {
-    const video = activeVideo;
-    const seekable = video && Number.isFinite(video.duration) && video.seekable.length > 0;
-    rewind.disabled = !seekable || video.seeking;
-    forward.disabled = rewind.disabled;
-    pause.disabled = !video;
-    const playLabel = video?.paused ? '播放' : '暂停';
-    const muteLabel = video?.muted ? '打开声音' : '静音';
-    if (pause.textContent !== playLabel) pause.textContent = playLabel;
-    if (mute.textContent !== muteLabel) mute.textContent = muteLabel;
-    const time = formatTime(video?.currentTime ?? 0) + ' / ' + formatTime(video?.duration)
-        + (video?.seeking ? ' · 定位中' : '');
-    if (clock.value !== time) clock.value = time;
-}
-
 function seek(offset) {
     const video = activeVideo;
     if (!video || video.seeking || !Number.isFinite(video.duration) || !video.seekable.length) return;
@@ -61,7 +33,6 @@ function seek(offset) {
     video.currentTime = to;
     console.log('180 video: seek ' + (offset > 0 ? '+' : '') + offset
         + ' from=' + from.toFixed(2) + ' to=' + to.toFixed(2));
-    refreshControls();
 }
 
 function resumePlayback() {
@@ -123,12 +94,12 @@ async function start() {
     try {
         session = await navigator.xr.requestSession('immersive-vr');
         activeSession = session;
+        window.xrDeskVideoFov(120);
         session.addEventListener('end', () => {
             activeSession = null;
             cleanUp?.();
             preview.hidden = activeVideo !== video;
             canvas.hidden = true;
-            controls.hidden = true;
             main.hidden = false;
             play.disabled = false;
             reportVideoMode('mono');
@@ -182,8 +153,6 @@ async function start() {
             if (activeSession === session) session.end();
         }, {signal: events.signal});
         activeVideo = video;
-        controls.hidden = false;
-        refreshControls();
         if (firstPlayback) {
             video.src = sampleUrl;
             await video.play();
@@ -254,30 +223,15 @@ async function start() {
     }
 }
 
-for (const event of ['loadedmetadata', 'progress', 'timeupdate', 'volumechange', 'ended', 'seeking', 'seeked']) {
-    video.addEventListener(event, refreshControls);
-}
 video.addEventListener('seeked', () =>
     console.log('180 video: seek complete time=' + video.currentTime.toFixed(2)));
 for (const event of ['playing', 'pause']) {
     video.addEventListener(event, () => {
         console.log('180 video: ' + (event === 'pause' ? 'paused' : event) + ' time=' + video.currentTime.toFixed(2));
-        refreshControls();
     });
 }
 
 play.addEventListener('click', start);
-rewind.addEventListener('click', () => seek(-15));
-forward.addEventListener('click', () => seek(15));
-pause.addEventListener('click', () => {
-    if (activeVideo?.paused) resumePlayback();
-    else activeVideo?.pause();
-});
-mute.addEventListener('click', () => {
-    if (activeVideo) activeVideo.muted = !activeVideo.muted;
-});
-exit.addEventListener('click', () => activeSession?.end());
-
 // The Android control panel is attached only while this page owns a video.
 window.xrDeskVideo = {
     state() {
@@ -285,6 +239,11 @@ window.xrDeskVideo = {
         if (!video) return null;
         return {
             paused: video.paused,
+            fov: window.xrDeskVideoFov(),
+            muted: video.muted,
+            rate: video.playbackRate,
+            width: video.videoWidth,
+            height: video.videoHeight,
             position: video.currentTime,
             duration: Number.isFinite(video.duration) ? video.duration : 0,
             seekable: !!video.seekable.length
@@ -295,6 +254,10 @@ window.xrDeskVideo = {
         if (!video) return;
         if (action === 'play') resumePlayback();
         else if (action === 'pause') video.pause();
+        else if (action === 'mute') video.muted = !video.muted;
+        else if (action === 'rate' && Number.isFinite(value) && value >= 0.5 && value <= 2) {
+            video.playbackRate = value;
+        }
         else if (action === 'relative' && Number.isFinite(value)) seek(value);
         else if (action === 'absolute' && Number.isFinite(value)) seek(value - video.currentTime);
     }

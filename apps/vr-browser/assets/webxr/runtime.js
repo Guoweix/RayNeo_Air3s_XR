@@ -384,13 +384,14 @@
             const layer = this.renderState.baseLayer;
             const handles = [...this.callbacks.keys()];
             const pose = sampleOrientation();
+            const projection = this.videoProjection || this.displayProfile;
             const frame = {
                 session: this,
                 getViewerPose: space => {
                     if (this !== activeSession || !this.spaces.has(space)) return null;
                     const relativePose = this.spaces.get(space) === 'local' ? pose : identity;
-                    return { views: [eyeView('left', this.displayProfile, relativePose, this.renderState),
-                        eyeView('right', this.displayProfile, relativePose, this.renderState)] };
+                    return { views: [eyeView('left', projection, relativePose, this.renderState),
+                        eyeView('right', projection, relativePose, this.renderState)] };
                 }
             };
             for (const handle of handles) {
@@ -446,6 +447,22 @@
     });
     Object.defineProperty(navigator, 'xr', {value: xrSystem});
     window.XRWebGLLayer = XRWebGLLayer;
+    // Derive both axes from the original profile on every change, without accumulating zoom.
+    window.xrDeskVideoFov = degrees => {
+        if (!activeSession) return null;
+        const profile = activeSession.displayProfile;
+        if (degrees === null) {
+            activeSession.videoProjection = null;
+        } else if (Number.isFinite(degrees) && degrees >= 30 && degrees <= 150) {
+            const projectionX = 1 / Math.tan(degrees * Math.PI / 360);
+            const scale = projectionX / profile.projectionX;
+            activeSession.videoProjection = {
+                eyeOffset: profile.eyeOffset, projectionX, projectionY: profile.projectionY * scale
+            };
+        }
+        const current = activeSession.videoProjection || profile;
+        return Math.round(Math.atan(1 / current.projectionX) * 360 / Math.PI);
+    };
     window.xrDeskEndSession = () => {
         if (activeSession) {
             activeSession.end();
