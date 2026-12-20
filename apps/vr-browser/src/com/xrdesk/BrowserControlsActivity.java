@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -211,6 +212,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
 
     private void requestDisplay() {
         if (ending || runtime != null) return;
+        stopWatchingParkedDisplay();
         inWorkspace = false;
         status.setText("等待眼镜外接屏");
         if (fixedSbs) {
@@ -264,11 +266,18 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         readyStereo = stereo;
         refreshTopActions();
         if (display < 0) {
+            if (browser != null && !requestedStereo && !readyStereo && !fixedSbs
+                    && getSystemService(android.hardware.display.DisplayManager.class).getDisplay(launchDisplay) == null) {
+                parkedPage = browser.saveParkedPage();
+                closeGlasses();
+            }
             status.setText("等待眼镜显示模式");
             return;
         }
         // Removing the glasses display can move its still-running task over the phone controls.
         if (!phoneResumed && browser == null) return;
+        // A second onResume can arrive before the first window validates its session.
+        if (launchDisplay == display && launchToken != null && browser == null) return;
         if (launchDisplay == display && browser != null && browserInForeground(browser)) {
             browser.displayModeChanged(stereo);
             status.setText("眼镜浏览器已连接");
@@ -354,6 +363,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     void browserRelaunched(BrowserActivity activity) {
         if (browser == activity && launchToken != null
                 && launchToken.equals(activity.getIntent().getStringExtra("session"))) {
+            publishTabs(activity.tabCount(), true);
             parkedPage = null;
             activity.displayModeChanged(readyStereo);
             openPendingAddress(activity);
@@ -362,6 +372,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
 
     void browserDestroyed(BrowserActivity activity) {
         if (browser != activity) return;
+        stopWatchingParkedDisplay();
         if (!ending && parkedPage == null) parkedPage = activity.saveParkedPage();
         requestStereo(false);
         browser = null;
@@ -670,8 +681,25 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
 
     void leaveVrBrowser() { finishSession(); }
 
+    private final String workspaceId = UUID.randomUUID().toString();
+    private int publishedTabs;
+    void publishTabs(int count, boolean returning) {
+        if (count < 1 || ending || (!returning && publishedTabs == count)) return;
+        Bundle metadata = new Bundle();
+        metadata.putInt("tabs", count);
+        metadata.putBoolean("active", returning || publishedTabs == 0);
+        try {
+            getContentResolver().call(android.net.Uri.parse("content://com.xrdesk.browser.migration"),
+                    "browserWorkspace", workspaceId, metadata);
+            publishedTabs = count;
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("XRDeskTabs", "Desk workspace unavailable", unavailable);
+        }
+    }
+
     private void returnToWorkspace() {
         if (ending || inWorkspace) return;
+        if (browser != null) publishTabs(browser.tabCount(), true);
         Intent workspace = new Intent(RuntimeClient.WORKSPACE_ACTION)
                 .setClassName(RuntimeClient.DESK, RuntimeClient.DESK + ".ReturnToWorkspace")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -689,13 +717,39 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
         closeRuntime();
     }
 
+    // Once parked, Runtime is unbound. Android may move this window on top of
+    // the phone touchpad when its display goes away. Keep only the saved tabs.
+    private int parkedDisplay = Display.INVALID_DISPLAY;
+    private final DisplayManager.DisplayListener parkedListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayChanged(int id) {}
+        @Override public void onDisplayRemoved(int id) {
+            if (inWorkspace && id == parkedDisplay) {
+                requestedStereo = false;
+                closeGlasses();
+            }
+        }
+    };
+
+    private void stopWatchingParkedDisplay() {
+        if (parkedDisplay == Display.INVALID_DISPLAY) return;
+        getSystemService(DisplayManager.class).unregisterDisplayListener(parkedListener);
+        parkedDisplay = Display.INVALID_DISPLAY;
+    }
+
     private void parkGlasses() {
+        parkedDisplay = launchDisplay;
         launchDisplay = -1;
         launchToken = null;
         if (browser != null) {
             parkedPage = browser.saveParkedPage();
             browser.hideOriginalKeyboard();
             if (!fixedSbs) browser.moveTaskToBack(true);
+            if (parkedDisplay > Display.DEFAULT_DISPLAY) {
+                DisplayManager displays = getSystemService(DisplayManager.class);
+                displays.registerDisplayListener(parkedListener, handler);
+                if (displays.getDisplay(parkedDisplay) == null) parkedListener.onDisplayRemoved(parkedDisplay);
+            }
         }
         touchpad.cancel();
         if (dismissEditor != null) dismissEditor.run();
@@ -720,6 +774,7 @@ public final class BrowserControlsActivity extends Activity implements RuntimeCl
     }
 
     private void closeGlasses() {
+        stopWatchingParkedDisplay();
         touchpad.cancel();
         BrowserActivity closing = browser;
         browser = null;

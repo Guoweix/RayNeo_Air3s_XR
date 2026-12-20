@@ -92,6 +92,11 @@ fi
 
 device install -r "$PROJECT/build/app-signed.apk"
 device install -r "$PROJECT/build/browser-signed.apk"
+# Each suite starts with an empty workspace on the dedicated AVD. Preserve other preferences.
+device shell am force-stop com.xrdesk.browser
+device shell am force-stop com.xrdesk
+device shell run-as com.xrdesk.browser rm -f no_backup/browser-tabs.json
+device shell run-as com.xrdesk rm -f shared_prefs/xrWorkspace.xml
 compile "$OUT/runner" "$JAR:$PROJECT/build/classes" "$PROJECT/tests/WorkspaceChecks.java"
 cat > "$OUT/runner.xml" <<'MANIFEST'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdesk.checks">
@@ -177,11 +182,24 @@ run_checks() {
         device shell am force-stop com.xrdesk.browser
         device shell am force-stop com.xrdesk
         run_checks -e bookmarkPhase restore
-    elif [[ "${XRDESK_BROWSER_FEATURE:-}" == history ]]; then
+    elif [[ "${XRDESK_BROWSER_FEATURE:-}" =~ ^(history|workspace-recovery)$ ]]; then
         run_checks -e featurePhase save
         device shell am force-stop com.xrdesk.browser
         device shell am force-stop com.xrdesk
+        if [[ "${XRDESK_BROWSER_FEATURE:-}" == workspace-recovery ]]; then
+            device emu multidisplay del 1
+            add_secondary
+        fi
         run_checks -e featurePhase restore
+        if [[ "${XRDESK_BROWSER_FEATURE:-}" == workspace-recovery ]]; then
+            device shell am force-stop com.xrdesk.browser
+            device shell am force-stop com.xrdesk
+            run_checks -e featurePhase hidden
+            device shell am force-stop com.xrdesk.browser
+            device shell am force-stop com.xrdesk
+            device shell "run-as com.xrdesk.browser sh -c 'echo invalid > no_backup/browser-tabs.json'"
+            run_checks -e featurePhase corrupt
+        fi
     elif [[ "${XRDESK_BINDINGS_ONLY:-false}" == true ]]; then
         run_checks -e bindingPhase save
         device shell am force-stop com.xrdesk
@@ -258,9 +276,11 @@ run_checks() {
         esac
     done
 grep -Eq '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt"
-if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true || "${XRDESK_BROWSER_FEATURE:-}" == history \
+if [[ "${XRDESK_BOOKMARK_CHECKS:-false}" == true || "${XRDESK_BROWSER_FEATURE:-}" =~ ^(history|workspace-recovery)$ \
     || "${XRDESK_BINDINGS_ONLY:-false}" == true || "${XRDESK_GYRO_ONLY:-false}" == true ]]; then
-    [[ "$(grep -Ec '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt")" == 2 ]]
+    expected=2
+    if [[ "${XRDESK_BROWSER_FEATURE:-}" == workspace-recovery ]]; then expected=4; fi
+    [[ "$(grep -Ec '^XR Desk emulator checks passed\.[[:space:]]*$' "$OUT/results.txt")" == "$expected" ]]
 fi
 
 

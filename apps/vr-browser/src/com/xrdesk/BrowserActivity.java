@@ -112,6 +112,7 @@ public final class BrowserActivity extends Activity {
         final FrameLayout page = new FrameLayout(BrowserActivity.this);
         final ArrayList<String> history = new ArrayList<>();
         int historyIndex = -1;
+        int pendingScroll;
         boolean restoringHistory;
         WebView web;
         WebView external;
@@ -190,6 +191,7 @@ public final class BrowserActivity extends Activity {
         getWindow().getDecorView().post(() -> aimPointer(0, 0));
         String initialUrl = controls.takeInitialAddress();
         Bundle parkedPage = controls.takeParkedPage();
+        if (parkedPage == null) parkedPage = BrowserSessionStore.read(this, TAB_LIMIT);
         if (!restoreParkedPage(parkedPage)) {
             openNewTab(initialUrl == null ? HOME : initialUrl);
         } else if (initialUrl != null) {
@@ -222,6 +224,7 @@ public final class BrowserActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                restoreScroll(owner, view, url);
                 if (!owner.destroyed && url.equals(view.getUrl()) && isPage(url)) applyBundledZoom(owner);
             }
 
@@ -291,7 +294,55 @@ public final class BrowserActivity extends Activity {
         return true;
     }
 
+    private final Runnable checkpoint = this::saveTabs;
+    private void tabsChanged() {
+        if (tab == null || !tabs.contains(tab)) return;
+        controls.publishTabs(tabs.size(), false);
+        ui.removeCallbacks(checkpoint);
+        ui.post(checkpoint);
+    }
+
+    private void saveTabs() {
+        ui.removeCallbacks(checkpoint);
+        if (tab == null || !tabs.contains(tab)) return;
+        Bundle state = new Bundle();
+        ArrayList<Bundle> pages = new ArrayList<>();
+        for (BrowserTab item : tabs) {
+            Bundle page = new Bundle();
+            int start = Math.max(0, item.historyIndex - 49);
+            ArrayList<String> history = new ArrayList<>(item.history.subList(start,
+                    Math.min(start + 100, item.history.size())));
+            if (history.isEmpty()) {
+                String url = item.active.getUrl();
+                history.add(url != null && isHttps(url) ? url : HOME);
+            }
+            page.putStringArrayList("history", history);
+            page.putInt("index", Math.max(0, item.historyIndex - start));
+            page.putString("url", history.get(page.getInt("index")));
+            page.putInt("y", item.pendingScroll > 0 ? item.pendingScroll : item.active.getScrollY());
+            pages.add(page);
+        }
+        state.putParcelableArrayList("pages", pages);
+        state.putInt("selected", tabs.indexOf(tab));
+        BrowserSessionStore.save(this, state);
+    }
+
+    private void restoreScroll(BrowserTab item, WebView view, String url) {
+        if (item.destroyed || item.active != view || item.pendingScroll <= 0
+                || !item.address().equals(url)) return;
+        int y = item.pendingScroll;
+        view.post(() -> {
+            if (!item.destroyed && item.active == view && url.equals(view.getUrl())) {
+                view.scrollTo(0, y);
+                item.pendingScroll = 0;
+            }
+        });
+    }
+
+    int tabCount() { return tabs.size(); }
+
     Bundle saveParkedPage() {
+        saveTabs();
         if (tab == null) return null;
         Bundle saved = new Bundle();
         ArrayList<Bundle> pages = new ArrayList<>();
@@ -325,6 +376,7 @@ public final class BrowserActivity extends Activity {
                 item.active = externalView(item);
                 item.web.setVisibility(View.GONE);
             }
+            item.pendingScroll = page.getInt("y");
             Bundle nativeState = page.getBundle("web");
             if (nativeState == null || item.active.restoreState(nativeState) == null) {
                 item.active.loadUrl(url);
@@ -360,6 +412,7 @@ public final class BrowserActivity extends Activity {
         if (resumed) tab.active.onResume();
         updateToolbar();
         renderTabs();
+        tabsChanged();
     }
 
     private void closeTab(BrowserTab item) {
@@ -371,6 +424,7 @@ public final class BrowserActivity extends Activity {
         if (item == tab) selectTab(tabs.get(Math.min(index, tabs.size() - 1)));
         destroyTab(item);
         renderTabs();
+        tabsChanged();
     }
 
     private void destroyTab(BrowserTab item) {
@@ -973,7 +1027,7 @@ public final class BrowserActivity extends Activity {
         updateZoomLabels();
     }
 
-    private static boolean isHttps(String url) {
+    static boolean isHttps(String url) {
         Uri uri = Uri.parse(url);
         String host = uri.getHost();
         return "https".equalsIgnoreCase(uri.getScheme()) && host != null && !host.isEmpty()
@@ -1008,6 +1062,7 @@ public final class BrowserActivity extends Activity {
         }
         if (owner == tab) updateToolbar();
         renderTabs();
+        tabsChanged();
     }
 
     private void navigateHistory(int direction) {
@@ -1082,6 +1137,11 @@ public final class BrowserActivity extends Activity {
                 owner.externalBaseScale = 0;
                 owner.externalScale = 0;
                 if (owner == tab && view == owner.active) pageStarted();
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                restoreScroll(owner, view, url);
             }
 
             @Override
@@ -2008,6 +2068,7 @@ public final class BrowserActivity extends Activity {
 
     @Override
     protected void onPause() {
+        saveTabs();
         resumed = false;
         ui.removeCallbacks(mediaPoll);
         if (controls != null) controls.videoState(null);
@@ -2031,6 +2092,7 @@ public final class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacks(checkpoint);
         ui.removeCallbacks(completePresentation);
         if (controls != null) controls.browserDestroyed(this);
         exitExternalImmersive();

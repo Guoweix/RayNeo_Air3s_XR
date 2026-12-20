@@ -201,6 +201,24 @@ XRDESK_INPUT_ONLY=true bash tests/emulator.sh
 
 专项覆盖独立任务里的原生 EditText、地址栏、内置网页和 B 站网页版搜索。测试等收到本次键盘的 `onShown`，并确认原编辑器的输入连接已激活后再按键。单键在 1.5 秒内未生效且原文字未变时重试一次。测试临时让副屏编辑器使用手机屏上的 LatinIME，完成后恢复原显示策略。报告、键盘截图和窗口日志写在 `build/emulator-tests/`。B 站原生应用和中文选词留到真机复测。
 
+## 工作区卡片与浏览器恢复
+
+在专用 XRDesk_API34 模拟器上运行以下专项。脚本在每组测试开始前清除模拟器中的浏览器标签快照和 Desk 卡片元数据，同一组内跨进程保留。
+
+```bash
+XRDESK_BACK_HELPER_ONLY=true bash tests/emulator.sh
+XRDESK_BROWSER_FEATURE=workspace-switch bash tests/emulator.sh
+XRDESK_BROWSER_FEATURE=workspace-recovery bash tests/emulator.sh
+XRDESK_BROWSER_FEATURE=workspace-video bash tests/emulator.sh
+XRDESK_FIXED_SBS_ONLY=true bash tests/emulator.sh
+```
+
+- 助手专项对同一 singleTask 入口分别验证 Desk 新建后直接关闭、手机迁入后仅移出卡片，并检查手动移出后隐藏、同包两个文档任务的发现和按 ID 切换。
+- workspace-switch 通过工作区卡片往返十次并检查表单和 WebXR 会话。
+- workspace-recovery 保存三个不同标签，强停两端并重建模拟副屏。验证运行中拔插屏幕、浏览器未提前启动、点击卡片恢复当前标签和每个网址、关闭标签与移出卡片后的重启行为，以及快照损坏时的首页回退。
+- workspace-video 需要网络访问内置 VR180 样片，检查暂停位置和手机播放控件。
+- 固定 SBS 回归同时检查专用浏览器虚拟屏释放后仍能从卡片恢复网页。
+
 ### 小米真机启动确认回归
 
 在小米手机连接眼镜、启用固定 SBS 并连接助手后，从 Desk 打开需要互相启动确认的应用（例如 Termius）。保留系统弹窗至少 10 秒，确认眼镜画面已显示弹窗、光标可移动且不会自动回到抽屉。用户自行选择允许或取消，检查前者恢复应用并生成一张卡片，后者可回到桌面。用 `adb logcat -s XRDesk` 对照 `Launch confirmation visible`、`Launch confirmation dismissed` 和 `workspace active`。原生 Android 模拟器不提供小米的互相启动确认界面。

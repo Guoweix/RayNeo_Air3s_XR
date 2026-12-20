@@ -350,6 +350,12 @@ public final class WorkspaceChecks extends Instrumentation {
                 () -> findNode(browserDisplay, "PASS session ended; Web page restored") != null);
         shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk.browser --es cmd desk");
         await("browser returned to Desk", () -> compositorInput("SBS") < 0 && drawerVisible());
+        resumeBrowserCard(1);
+        await("SBS browser restored by card", () -> compositorInput("SBS") > 0);
+        awaitNode(compositorInput("SBS"), "XR Desk WebXR test");
+        tapPhoneControl("打开桌面");
+        await("Desk after card restore", () -> compositorInput("SBS") < 0 && drawerVisible());
+        passed("fixed SBS browser card reopened the browser page");
         await("Desk frame selected again", () ->
                 shell("logcat -d -s XrRuntime:I").lines()
                         .filter(line -> line.contains("compositor frame selected stereo=false")).count() >= 2);
@@ -714,26 +720,111 @@ public final class WorkspaceChecks extends Instrumentation {
         require(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text), "Cannot edit test page");
         awaitNode(glasses, "retained page state");
 
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < 10; pass++) {
             returnToWorkspaceWithGesture();
-            launchBrowserFromGrid();
+            resumeBrowserCard(1);
             awaitNode(glasses, details);
             awaitNode(glasses, "retained page state");
         }
-        passed("three-finger swipe returned to the Desk workspace twice; reopening retained the live page");
+        passed("three-finger swipe returned to the Desk workspace ten times; reopening retained the live page");
 
         Rect enter = awaitNode(glasses, "Enter VR");
         shell("input -d " + glasses + " tap " + enter.centerX() + " " + enter.centerY());
         awaitNode(glasses, "Exit VR");
         returnToWorkspaceWithGesture();
-        selectAppPage("VR 浏览器");
-        click(glasses, "VR 浏览器");
+        resumeBrowserCard(1);
         Rect exit = awaitNode(glasses, "Exit VR");
         shell("input -d " + glasses + " tap " + exit.centerX() + " " + exit.centerY());
         awaitNode(glasses, "retained page state");
-        tapPhoneControl("退出");
+        tapPhoneControl("打开桌面");
         await("Desk after explicitly exiting the browser", this::drawerVisible);
         passed("switching to the workspace also kept the running WebXR session");
+    }
+
+    private void resumeBrowserCard(int count) throws Exception {
+        await("one browser card with " + count + " tabs", () -> onMain(() ->
+                session.snapshot().stream().filter(item -> item.browser()).count() == 1
+                && session.snapshot().stream().anyMatch(item -> item.browser() && item.tabCount == count)));
+        click(glasses, "打开工作区 VR 浏览器");
+    }
+
+    private void checkBrowserRecovery() throws Exception {
+        String details = "https://xrdesk.local/details.html";
+        String benchmark = "https://xrdesk.local/benchmark.html";
+        if ("hidden".equals(featurePhase)) {
+            require(onMain(() -> session.snapshot().stream().noneMatch(item -> item.browser())),
+                    "Hidden browser card returned on restart");
+            launchBrowserFromGrid();
+            awaitSelectedTab(2);
+            awaitNode(glasses, details);
+            returnToWorkspaceWithGesture();
+            resumeBrowserCard(2);
+            awaitNode(glasses, details);
+            passed("explicit browser launch restored a hidden card without discarding its tabs");
+            return;
+        }
+        if ("corrupt".equals(featurePhase)) {
+            resumeBrowserCard(2);
+            awaitSelectedTab(1);
+            awaitNode(glasses, "输入网址");
+            require(findNode(glasses, "切换标签 2") == null, "Invalid state yielded multiple tabs");
+            passed("damaged snapshot fell back to one browser tab");
+            return;
+        }
+        if ("save".equals(featurePhase)) {
+            launchBrowserFromGrid();
+            openAddressForInputCheck(BUNDLED_HOME);
+            awaitNode(glasses, "XR Desk WebXR test");
+            click(glasses, "新建标签");
+            awaitSelectedTab(2);
+            openAddressForInputCheck(details);
+            awaitNode(glasses, "Browser navigation test");
+            click(glasses, "新建标签");
+            awaitSelectedTab(3);
+            openAddressForInputCheck(benchmark);
+            awaitNode(glasses, benchmark);
+            click(glasses, "切换标签 2");
+            awaitSelectedTab(2);
+            returnToWorkspaceWithGesture();
+            resumeBrowserCard(3);
+            awaitSelectedTab(2);
+            awaitNode(glasses, details);
+            returnToWorkspaceWithGesture();
+            passed("one card restored the selected live tab out of three");
+            await("drawer settled before unplug", () -> onMain(() -> !session.isTransitioning()));
+            sendStatus(Activity.RESULT_OK, bundle("XRDESK_REPLUG_REMOVE\n"));
+            await("browser workspace unplug", () -> secondaryDisplay() == Display.INVALID_DISPLAY);
+            sendStatus(Activity.RESULT_OK, bundle("XRDESK_REPLUG_ADD\n"));
+            await("browser workspace replug", () -> secondaryDisplay() > 0 && drawerVisible());
+            glasses = secondaryDisplay();
+            resumeBrowserCard(3);
+            awaitSelectedTab(2);
+            awaitNode(glasses, details);
+            returnToWorkspaceWithGesture();
+            passed("browser card survived display removal and reconnection");
+            return;
+        }
+        require(shell("pidof com.xrdesk.browser").trim().isEmpty(), "Desk started Browser before card tap");
+        resumeBrowserCard(3);
+        awaitSelectedTab(2);
+        awaitNode(glasses, details);
+        click(glasses, "切换标签 1");
+        awaitNode(glasses, BUNDLED_HOME);
+        click(glasses, "切换标签 3");
+        awaitNode(glasses, benchmark);
+        click(glasses, "关闭标签 3");
+        awaitSelectedTab(2);
+        returnToWorkspaceWithGesture();
+        shell("am force-stop com.xrdesk.browser");
+        resumeBrowserCard(2);
+        awaitSelectedTab(2);
+        awaitNode(glasses, details);
+        require(findNode(glasses, "切换标签 3") == null, "Closed tab was resurrected");
+        passed("after process restart the card restored all URLs, tab order, selection and closure");
+        returnToWorkspaceWithGesture();
+        click(glasses, "移出工作区 VR 浏览器");
+        await("browser card hidden", () -> onMain(() -> session.snapshot().stream()
+                .noneMatch(item -> item.browser())));
     }
 
     private void returnToWorkspaceWithGesture() throws Exception {
@@ -827,6 +918,10 @@ public final class WorkspaceChecks extends Instrumentation {
             checkRuntimeDisplayRequests();
             return;
         }
+        if ("workspace-recovery".equals(browserFeature)) {
+            checkBrowserRecovery();
+            return;
+        }
         if ("workspace-switch".equals(browserFeature)) {
             checkBrowserWorkspaceSwitch();
             return;
@@ -835,7 +930,8 @@ public final class WorkspaceChecks extends Instrumentation {
             checkBrowserPhoneEditor();
             return;
         }
-        if ("video-mode".equals(browserFeature) || "video-rate".equals(browserFeature)) {
+        if ("video-mode".equals(browserFeature) || "video-rate".equals(browserFeature)
+                || "workspace-video".equals(browserFeature)) {
             checkVideoDisplayMode();
             return;
         }
@@ -1079,6 +1175,22 @@ public final class WorkspaceChecks extends Instrumentation {
         if ("video-rate".equals(browserFeature)) return;
         tapPhoneControl("暂停");
         awaitNode(0, "播放");
+        if ("workspace-video".equals(browserFeature)) {
+            float position = findNode(0, "播放进度").getRangeInfo().getCurrent();
+            returnToWorkspaceWithGesture();
+            resumeBrowserCard(1);
+            awaitNode(0, "播放");
+            awaitNode(0, "居中");
+            awaitNode(0, "退出 VR");
+            awaitNode(0, "水平视角");
+            await("paused video position restored", () -> {
+                AccessibilityNodeInfo track = findNode(0, "播放进度");
+                return track != null && track.getRangeInfo() != null
+                        && Math.abs(track.getRangeInfo().getCurrent() - position) <= 2;
+            });
+            passed("browser card restored paused immersive video, seek position and controls");
+            return;
+        }
         Rect center = awaitNode(0, "居中");
         Rect exit = awaitNode(0, "退出 VR");
         Rect track = awaitNode(0, "播放进度");
