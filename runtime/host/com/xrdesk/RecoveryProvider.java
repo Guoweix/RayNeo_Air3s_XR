@@ -78,6 +78,14 @@ public final class RecoveryProvider extends ContentProvider {
         android.content.SharedPreferences prefs = preferences(context);
         Bundle result = new Bundle();
         switch (method) {
+            case "mediaRoutes":
+                IDisplayAssistant assistant = BackInputBridge.displayAssistant();
+                if (assistant == null) return null;
+                try {
+                    return assistant.mediaRoutes(args == null ? null : args.getString("target"));
+                } catch (android.os.RemoteException | RuntimeException disconnected) {
+                    return null;
+                }
             case "wireless":
                 result.putString("accessibility", XrInputService.get() == null
                         ? XrInputService.unavailableMessage(context) : "XR Desk Input 已启用");

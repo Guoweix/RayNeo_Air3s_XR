@@ -29,6 +29,7 @@ final class GlobalSettings {
     private SeekBar speed;
     private final PhoneControlPanel panel;
     private final RecoverySettings recovery;
+    private final MediaOutputSettings audio;
     private final InputSettings input;
     private final PhoneGyroMouse gyro;
     private final Consumer<Boolean> modeChanged;
@@ -60,6 +61,7 @@ final class GlobalSettings {
         buildWireless(panel.adbSettings);
         recovery = new RecoverySettings(activity);
         panel.adbSettings.addView(recovery);
+        audio = new MediaOutputSettings(activity, panel.audioSettings);
         buildCursor(panel.cursorSettings);
         buildGestureEditor(panel.gestureSettings);
     }
@@ -143,6 +145,7 @@ final class GlobalSettings {
 
     void pause() {
         resumed = false;
+        audio.stop();
         input.stop();
         panel.removeCallbacks(poll);
     }
@@ -151,10 +154,14 @@ final class GlobalSettings {
 
     void refresh() {
         panel.removeCallbacks(poll);
-        if (!resumed || !panel.isSettingsOpen()) return;
+        if (!resumed || !panel.isSettingsOpen()) {
+            audio.stop();
+            return;
+        }
         recovery.refresh();
         refreshGestureBindings();
         Bundle state = request("wireless", null);
+        audio.start(state != null && state.getBoolean("ready"));
         accessibilityStatus.setText(state == null ? unavailableMessage(activity) :
                 state.getString("accessibility", "请更新 XR Desk"));
         if (notifications != null) notifications.setEnabled(state != null);

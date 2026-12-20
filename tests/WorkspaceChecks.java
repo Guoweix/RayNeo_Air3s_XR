@@ -912,7 +912,27 @@ public final class WorkspaceChecks extends Instrumentation {
         }
     }
 
+    private void checkAudioSettings(String title, String close) throws Exception {
+        tapPhoneControl("设置");
+        awaitNode(0, title);
+        scrollToSetting("音频输出");
+        scrollToSetting("刷新");
+        tapPhoneControl("刷新");
+        scrollToSetting("系统音频设置");
+        tapPhoneControl(close);
+        awaitNode(0, "XR 触控板");
+        require(findNode(0, "系统音频设置") == null, "Audio settings remained on the touchpad");
+        passed(title + " exposes refresh and system media routing only on the settings page");
+    }
+
     private void checkBrowserFeature() throws Exception {
+        if ("audio-output".equals(browserFeature)) {
+            checkAudioSettings("XR Desk 设置", "返回触控板");
+            shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + BUNDLED_HOME);
+            awaitNode(glasses, "XR Desk WebXR test");
+            checkAudioSettings("VR 浏览器设置", "关闭设置");
+            return;
+        }
         if ("app-catalog".equals(browserFeature)) {
             checkAppCatalog();
             checkRuntimeDisplayRequests();

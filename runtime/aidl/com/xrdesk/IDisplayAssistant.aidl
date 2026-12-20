@@ -10,4 +10,5 @@ interface IDisplayAssistant {
     Bundle workspaceTasks(int displayId);
     IBinder prepareLaunch(int displayId, String entry);
     boolean closeLaunchedTask(int displayId, int taskId, String entry, IBinder cookie);
+    Bundle mediaRoutes(String target);
 }

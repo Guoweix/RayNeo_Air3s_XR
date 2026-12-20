@@ -104,6 +104,22 @@ final class ShellDisplayAssistant extends IDisplayAssistant.Stub {
         }
     }
 
+    private final ShellMediaRoutes media = new ShellMediaRoutes();
+
+    @Override public android.os.Bundle mediaRoutes(String target) {
+        if (Binder.getCallingUid() != deskUid) throw new SecurityException("Unexpected route caller");
+        if (Build.VERSION.SDK_INT < 35 || userId != 0) return null;
+        long identity = Binder.clearCallingIdentity();
+        try {
+            return media.request(target);
+        } catch (RuntimeException | LinkageError unavailable) {
+            Log.w(TAG, "System media router unavailable", unavailable);
+            return null;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
     void setBrowserUid(int uid) { browserUid = uid; }
 
     private int authorizedCaller() {

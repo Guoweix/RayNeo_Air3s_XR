@@ -222,3 +222,9 @@ XRDESK_FIXED_SBS_ONLY=true bash tests/emulator.sh
 ### 小米真机启动确认回归
 
 在小米手机连接眼镜、启用固定 SBS 并连接助手后，从 Desk 打开需要互相启动确认的应用（例如 Termius）。保留系统弹窗至少 10 秒，确认眼镜画面已显示弹窗、光标可移动且不会自动回到抽屉。用户自行选择允许或取消，检查前者恢复应用并生成一张卡片，后者可回到桌面。用 `adb logcat -s XRDesk` 对照 `Launch confirmation visible`、`Launch confirmation dismissed` 和 `workspace active`。原生 Android 模拟器不提供小米的互相启动确认界面。
+
+## 音频输出
+
+运行 `XRDESK_BROWSER_FEATURE=audio-output bash tests/emulator.sh`，检查 Desk 和浏览器公共设置的音频输出分组、刷新、系统入口，以及离开设置后控件隐藏。API 34 模拟器覆盖系统入口路径。
+
+真机直切验证使用 Android 15 及以上主用户，保持无线 ADB 助手、眼镜和蓝牙耳机连接。打开「设置 → 音频输出」，点选眼镜和耳机，核对当前输出标识与 `adb shell dumpsys audio` 中 STREAM_MUSIC 的 Devices。断开、重连耳机时检查列表刷新且应用不自动切换。音量以系统各设备原有值为准。

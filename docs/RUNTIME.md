@@ -12,9 +12,11 @@ Desk 的 `com.xrdesk:runtime` 进程运行 XrRuntimeService、RuntimeOutputActiv
 
 光标配置由 PointerSettingsProvider 串行写入。每个安装包首次连接时从 phone-pointer 逐字段导入旧值，时间相同保留首次导入值。用户在新版本中显式写入的字段优先于后续导入。前台客户端注册 ContentObserver，暂停时注销。
 
-两个手机面板创建 GlobalSettings，在 Activity 恢复和暂停时调用 resume 和 pause。它负责系统设置授权、无线 ADB、光标和手势四组控件及其交互。应用通过 appendSettingsGroup 追加专属设置，并在输入模式切换时更新自己的触控处理。
+两个手机面板创建 GlobalSettings，在 Activity 恢复和暂停时调用 resume 和 pause。它负责系统设置授权、无线 ADB、音频输出、光标和手势五组控件及其交互。应用通过 appendSettingsGroup 追加专属设置，并在输入模式切换时更新自己的触控处理。
 
 Runtime 宿主模块的 RecoveryProvider 在 Desk 主进程中通过同签名接口提供手势配置、配对、助手偏好和无障碍状态，沿用原配置文件。查询设置无需创建工作区。浏览器保留自己的输入分发，固定 SBS 使用 Desk 会话提供的显示助手。
+
+音频输出通过 GlobalSettings 的同签名接口访问已有助手。Android 15 及以上主用户可通过 MediaRouter2 的系统控制器列出当前路由和允许转移的本地路由。切换时重新核对系统列表，只调用一次 transferTo。设备变化仅刷新界面，不保存输出偏好或调整音量。助手不可用时提供 Android 系统选择器或声音设置。
 
 ## 模拟器
 
