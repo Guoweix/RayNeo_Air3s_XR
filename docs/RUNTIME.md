@@ -12,7 +12,7 @@ Desk 的 `com.xrdesk:runtime` 进程运行 XrRuntimeService、RuntimeOutputActiv
 
 光标配置由 PointerSettingsProvider 串行写入。每个安装包首次连接时从 phone-pointer 逐字段导入旧值，时间相同保留首次导入值。用户在新版本中显式写入的字段优先于后续导入。前台客户端注册 ContentObserver，暂停时注销。
 
-两个手机面板创建 GlobalSettings，在 Activity 恢复和暂停时调用 resume 和 pause。它负责系统设置授权、无线 ADB、音频输出、光标、眼镜头部追踪和手势六组控件及其交互。应用通过 appendSettingsGroup 追加专属设置，并在输入模式切换时更新自己的触控处理。
+两个手机面板创建 GlobalSettings，在 Activity 恢复和暂停时调用 resume 和 pause。它负责系统设置授权、无线 ADB、音频输出、光标、眼镜显示、眼镜头部追踪和手势七组控件及其交互。应用通过 appendSettingsGroup 追加专属设置，并在输入模式切换时更新自己的触控处理。
 
 Runtime 宿主模块的 RecoveryProvider 在 Desk 主进程中通过同签名接口提供配对、助手偏好和无障碍状态，沿用原配置文件。查询设置无需创建工作区。固定 SBS 使用 Desk 会话提供的显示助手。
 
@@ -43,3 +43,9 @@ MagneticHeading 是独立的相对航向校正层。每次连接重新学习，�
 在 Desk 或浏览器「设置 → 眼镜头部追踪」查看当前状态。两端共享自动磁场辅助开关。关闭辅助、重新学习或临时失去磁场参考时保留已应用的角度，避免跳变。姿态回正只改变当前会话的观察原点。
 
 运行 `bash tests/head-tracking.sh` 检查时间回绕、错误时基、静止零偏、慢转、两种坐标轴、磁场干扰与回退。上节 Python 脚本用于独立分析，模拟校正参数不等同于实时实现。
+
+## 眼镜显示
+
+Desk 和 VR 浏览器共用「设置 → 眼镜显示」。拖动滑块只预览文字大小，点「应用缩放」后更新固定 SBS 的桌面和浏览器虚拟屏。选择「恢复默认」后再应用可恢复 100%（160 dpi）。未连接时保留设置。普通直连模式仍使用系统外屏密度。
+
+Runtime 通过 PointerSettingsProvider 保存百分比，由显示助手对原有 VirtualDisplay 调用 resize，保持像素尺寸和任务所在的显示器。Android 可能重建第三方应用界面。浏览器重排工具栏并保留 WebView。网页独立缩放和沉浸视频视角继续由浏览器控制。

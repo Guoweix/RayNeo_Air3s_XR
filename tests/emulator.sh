@@ -60,7 +60,7 @@ if [[ "${XRDESK_BROWSER_FEATURE:-}" == app-catalog ]]; then
     device shell am force-stop com.xrdesk.test.catalog
 fi
 
-if [[ "$BROWSER_ONLY" != true ]]; then
+if [[ "$BROWSER_ONLY" != true || "${XRDESK_BROWSER_FEATURE:-}" == display-scale ]]; then
     compile "$OUT/fixture" "$JAR" "$PROJECT/tests/FixtureActivity.java"
     # Fill a 40-slot desktop page so the paging checks still exercise two pages.
     fixtures=(alpha bravo charlie escape)

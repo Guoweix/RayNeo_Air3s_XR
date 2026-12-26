@@ -43,6 +43,7 @@ final class GlobalSettings {
         this.input = new InputSettings(activity);
         this.modeChanged = modeChanged;
         panel.settingsChanged = () -> {
+            if (!panel.isSettingsOpen()) savedScale = -1;
             if (panel.isSettingsOpen()) profiles.check((enabled ? gyroProfile : trackpadProfile).getId());
             refresh();
         };
@@ -66,6 +67,7 @@ final class GlobalSettings {
         panel.adbSettings.addView(recovery);
         audio = new MediaOutputSettings(activity, panel.audioSettings);
         buildCursor(panel.cursorSettings);
+        buildDisplay(panel.displaySettings);
         buildHeadTracking(panel.headSettings);
         buildGestureEditor(panel.gestureSettings);
     }
@@ -188,6 +190,7 @@ final class GlobalSettings {
             return;
         }
         recovery.refresh();
+        displayScale(false);
         headTracking(null);
         refreshGestureBindings();
         Bundle state = request("wireless", null);
@@ -415,6 +418,74 @@ final class GlobalSettings {
                 }
             });
         }, "xr-wireless-settings").start();
+    }
+
+    private SeekBar scaleBar;
+    private TextView scaleLabel, scalePreview;
+    private Button applyScale, resetScale;
+    private int savedScale = -1;
+
+    private void buildDisplay(LinearLayout page) {
+        scaleLabel = label("", 16, PhoneControlPanel.TEXT);
+        addSettingsRow(page, scaleLabel, "显示大小",
+                "固定 SBS 下调整桌面、应用和浏览器的显示密度。分辨率和视频视角保持不变。部分应用会在调整时重新加载。");
+        addSettingsDescription(page, "仅用于固定 SBS，不影响手机。普通直连模式沿用系统缩放。");
+        scaleBar = new SeekBar(activity);
+        scaleBar.setContentDescription("眼镜显示大小");
+        scaleBar.setMax(CompositedDisplay.SCALES.length - 1);
+        page.addView(scaleBar, new LinearLayout.LayoutParams(-1, dp(48)));
+        scalePreview = label("Aa   文字预览", 15, PhoneControlPanel.TEXT);
+        scalePreview.setGravity(Gravity.CENTER);
+        scalePreview.setBackground(PhoneControlPanel.surface(activity, 0xff122034, 12, 0xff34485e));
+        page.addView(scalePreview, new LinearLayout.LayoutParams(-1, dp(76)));
+        LinearLayout buttons = new LinearLayout(activity);
+        resetScale = action("恢复默认", PhoneControlPanel.BUTTON, PhoneControlPanel.TEXT, () -> scaleBar.setProgress(0));
+        applyScale = action("应用缩放", 0xff72d6c8, 0xff122034, () -> displayScale(true));
+        buttons.addView(resetScale, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, dp(48), 1);
+        right.setMarginStart(dp(8));
+        buttons.addView(applyScale, right);
+        buttons.setPadding(0, dp(10), 0, 0);
+        page.addView(buttons);
+        scaleBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar bar, int index, boolean user) { previewScale(); }
+            public void onStartTrackingTouch(SeekBar bar) {}
+            public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        previewScale();
+    }
+
+    private void previewScale() {
+        int percent = CompositedDisplay.SCALES[scaleBar.getProgress()];
+        scaleLabel.setText("显示大小  " + percent + "%");
+        scaleBar.setStateDescription(percent + "%");
+        scalePreview.setTextSize(15f * percent / 100);
+        applyScale.setEnabled(savedScale > 0 && percent != savedScale);
+        applyScale.setAlpha(applyScale.isEnabled() ? 1f : .5f);
+    }
+
+    private void displayScale(boolean apply) {
+        Bundle args = new Bundle();
+        args.putInt("percent", CompositedDisplay.SCALES[scaleBar.getProgress()]);
+        Bundle result;
+        try {
+            result = activity.getContentResolver().call(InputSettings.URI, "display-scale", apply ? "apply" : null, args);
+        } catch (IllegalArgumentException | SecurityException unavailable) {
+            result = null;
+        }
+        int percent = result == null ? -1 : result.getInt("percent", -1);
+        if (!apply && percent == savedScale && scaleBar.isEnabled() == (percent > 0)) return;
+        scaleBar.setEnabled(percent > 0);
+        resetScale.setEnabled(percent > 0);
+        if (savedScale != percent) {
+            savedScale = percent;
+            scaleBar.setProgress(CompositedDisplay.scaleIndex(percent));
+        }
+        previewScale();
+        if (percent < 0) scaleLabel.setText("显示大小 · 请安装或更新 XR Desk");
+        if (apply) Toast.makeText(activity, percent < 0 ? "无法保存缩放" :
+                result.getBoolean("active") ? "已应用眼镜缩放" : "已保存，下次连接固定 SBS 时生效",
+                Toast.LENGTH_SHORT).show();
     }
 
     private Switch magnetic;

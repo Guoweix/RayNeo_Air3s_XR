@@ -10,6 +10,13 @@ final class CompositedDisplay {
     static final String EXTRA_FIXED_SBS = "com.xrdesk.extra.FIXED_SBS";
     static final String DISPLAY_PREFIX = "XR Desk compositor input";
 
+    static final int[] SCALES = {100, 110, 125, 150, 175, 200};
+
+    static int scaleIndex(int percent) {
+        for (int i = 0; i < SCALES.length; i++) if (SCALES[i] == percent) return i;
+        return 0;
+    }
+
     private CompositedDisplay() {}
 
     static String name(boolean stereo) {

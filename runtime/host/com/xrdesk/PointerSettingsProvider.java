@@ -12,9 +12,11 @@ import android.os.Bundle;
 public final class PointerSettingsProvider extends ContentProvider {
     private SharedPreferences store;
     static volatile boolean magneticEnabled;
+    static volatile int displayScale = 100;
 
     @Override public boolean onCreate() {
         store = getContext().getSharedPreferences("global-pointer", Context.MODE_PRIVATE);
+        displayScale = CompositedDisplay.SCALES[CompositedDisplay.scaleIndex(store.getInt("display-scale", 100))];
         magneticEnabled = store.getBoolean("head-magnetic", true);
         return true;
     }
@@ -23,6 +25,19 @@ public final class PointerSettingsProvider extends ContentProvider {
         String caller = getCallingPackage();
         if (!RuntimeClient.DESK.equals(caller) && !RuntimeClient.BROWSER.equals(caller)) {
             throw new SecurityException();
+        }
+        if ("display-scale".equals(method)) {
+            Bundle result = new Bundle();
+            if ("apply".equals(arg) && values != null) {
+                int scale = values.getInt("percent");
+                if (CompositedDisplay.SCALES[CompositedDisplay.scaleIndex(scale)] != scale)
+                    throw new IllegalArgumentException("Unsupported display scale");
+                displayScale = scale;
+                store.edit().putInt("display-scale", scale).apply();
+                result.putBoolean("active", XrRuntimeService.updateDisplayScale());
+            }
+            result.putInt("percent", displayScale);
+            return result;
         }
         if ("head".equals(method)) {
             if ("enable".equals(arg)) {

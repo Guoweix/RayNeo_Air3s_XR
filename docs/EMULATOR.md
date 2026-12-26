@@ -244,3 +244,7 @@ XRDESK_FIXED_SBS_ONLY=true bash tests/emulator.sh
 ## 眼镜头部追踪
 
 运行 `bash tests/head-tracking.sh` 进行离线传感器检查。运行 `XRDESK_BROWSER_FEATURE=head-settings bash tests/emulator.sh` 验证两端共享磁场辅助开关，以及无 USB 姿态时禁用回正。模拟姿态只验证 WebXR 接入，不验证真实硬件漂移。
+
+## 眼镜显示大小
+
+运行 `XRDESK_FIXED_SBS_ONLY=true XRDESK_BROWSER_FEATURE=display-scale bash tests/emulator.sh`，检查 Desk 预览和应用 125%、浏览器继承和恢复默认、虚拟显示 ID 保留以及手机和实体输出密度不变。

@@ -148,28 +148,10 @@ public final class BrowserActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xff122034);
-        LinearLayout toolbar = new LinearLayout(this);
-        toolbarRow = toolbar;
-        addToolbar(toolbar, true);
-        root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(56)));
-        tabRow = new LinearLayout(this);
-        for (int eye = 0; eye < toolbars.size(); eye++) {
-            LinearLayout bar = new LinearLayout(this);
-            bar.setPadding(dp(6), dp(3), dp(6), dp(3));
-            bar.setBackgroundColor(0xff17283e);
-            if (eye != 0) bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            tabRow.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
-            tabBars.add(bar);
-        }
-        root.addView(tabRow, new LinearLayout.LayoutParams(-1, dp(42)));
-        bookmarkRow = new LinearLayout(this);
-        for (int eye = 0; eye < toolbars.size(); eye++) addBookmarkBar(eye == 0);
-        root.addView(bookmarkRow, new LinearLayout.LayoutParams(-1, dp(44)));
         migratePreferences();
         loadBookmarks();
-        renderBookmarks();
         loadRecentVisits();
-        addFindBar(root);
+        buildChrome(root);
         contents = new FrameLayout(this);
         root.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
         browserContent = root;
@@ -470,6 +452,65 @@ public final class BrowserActivity extends Activity {
             add.setEnabled(tabs.size() < TAB_LIMIT);
             add.setAlpha(tabs.size() < TAB_LIMIT ? 1f : 0.45f);
         }
+    }
+
+    private int chromeDensity;
+    private LinearLayout chrome;
+
+    private void buildChrome(LinearLayout parent) {
+        chromeDensity = getResources().getConfiguration().densityDpi;
+        LinearLayout root = chrome = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        parent.addView(root, 0, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbarRow = toolbar;
+        addToolbar(toolbar, true);
+        root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(56)));
+        tabRow = new LinearLayout(this);
+        for (int eye = 0; eye < toolbars.size(); eye++) {
+            LinearLayout bar = new LinearLayout(this);
+            bar.setPadding(dp(6), dp(3), dp(6), dp(3));
+            bar.setBackgroundColor(0xff17283e);
+            if (eye != 0) bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            tabRow.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
+            tabBars.add(bar);
+        }
+        root.addView(tabRow, new LinearLayout.LayoutParams(-1, dp(42)));
+        bookmarkRow = new LinearLayout(this);
+        for (int eye = 0; eye < toolbars.size(); eye++) addBookmarkBar(eye == 0);
+        root.addView(bookmarkRow, new LinearLayout.LayoutParams(-1, dp(44)));
+        renderBookmarks();
+        addFindBar(root);
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (chrome == null || tab == null || !controls.usesFixedSbs() || chromeDensity == config.densityDpi) return;
+        // Rebuild dp/sp controls only. Keep live WebViews, the stereo canvas and their parents attached.
+        boolean visible = toolbarRow.getVisibility() == View.VISIBLE;
+        String draft = addressHasFocus() ? addressField.getText().toString() : null;
+        closeFind();
+        closeHistoryPanel();
+        closeLinkMenu();
+        browserContent.removeView(chrome);
+        toolbars.clear();
+        bookmarkButtons.clear();
+        zoomLabels.clear();
+        bookmarkBars.clear();
+        bookmarkScrolls.clear();
+        tabBars.clear();
+        findInputs.clear();
+        findResults.clear();
+        findNavigation.clear();
+        buildChrome(browserContent);
+        renderTabs();
+        updateToolbar();
+        if (draft != null) {
+            addressField.requestFocus();
+            addressField.setText(draft);
+            addressField.setSelection(draft.length());
+        }
+        if (!visible) setBrowserChromeVisible(false);
     }
 
     private void addToolbar(LinearLayout container, boolean interactive) {

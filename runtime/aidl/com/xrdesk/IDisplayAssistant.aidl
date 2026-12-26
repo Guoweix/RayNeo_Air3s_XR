@@ -11,4 +11,5 @@ interface IDisplayAssistant {
     IBinder prepareLaunch(int displayId, String entry);
     boolean closeLaunchedTask(int displayId, int taskId, String entry, IBinder cookie);
     Bundle mediaRoutes(String target);
+    boolean resizeDisplay(int displayId, int densityDpi);
 }

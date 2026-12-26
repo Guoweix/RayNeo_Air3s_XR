@@ -112,7 +112,7 @@ public final class WorkspaceChecks extends Instrumentation {
                     require(glasses > 0, "Desk virtual display missing");
                     checkBackHelper();
                 } else {
-                    if (!"volume-hud".equals(browserFeature)) checkPhoneSettings();
+                    if (!"volume-hud".equals(browserFeature) && !"display-scale".equals(browserFeature)) checkPhoneSettings();
                     checkFixedSbs(outputDisplay);
                 }
                 finish(Activity.RESULT_OK, bundle("\nXR Desk emulator checks passed.\n"));
@@ -313,6 +313,64 @@ public final class WorkspaceChecks extends Instrumentation {
     private void checkFixedSbs(int outputDisplay) throws Exception {
         glasses = compositorInput("mono");
         require(glasses > 0, "Desk virtual display missing");
+    private int density(int display) {
+        android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+        getTargetContext().getSystemService(DisplayManager.class).getDisplay(display).getRealMetrics(metrics);
+        return metrics.densityDpi;
+    }
+
+    private void checkDisplayScale(int output) throws Exception {
+        int phoneDpi = density(0), outputDpi = density(output);
+        android.content.ContentResolver resolver = getTargetContext().getContentResolver();
+        Bundle original = resolver.call(InputSettings.URI, "display-scale", null, null);
+        Bundle args = new Bundle();
+        try {
+            args.putInt("percent", 100);
+            resolver.call(InputSettings.URI, "display-scale", "apply", args);
+            launchFromGrid("XR Alpha");
+            awaitNode(glasses, "Enter detail");
+            int task = activeTask("alpha");
+            tapPhoneControl("设置");
+            scrollToSetting("眼镜显示大小");
+            Bundle progress = new Bundle();
+            progress.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 2f);
+            require(findNode(0, "眼镜显示大小").performAction(
+                    AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), progress), "Scale slider");
+            scrollToSetting("应用缩放");
+            require(density(glasses) == 160, "Preview resized display");
+            tapPhoneControl("应用缩放");
+            await("Desk scaled in place", () -> density(glasses) == 200);
+            awaitNode(glasses, "Enter detail");
+            require(activeTask("alpha") == task && taskOnDisplay(task, glasses), "Scale replaced the app task");
+            tapPhoneControl("返回触控板");
+            tapPhoneControl("打开桌面");
+            awaitNode(glasses, "应用");
+            shell("am broadcast -a com.xrdesk.CMD -p com.xrdesk --es cmd browse --es url " + BUNDLED_HOME);
+            await("browser virtual display", () -> compositorInput("SBS") > 0);
+            int browser = compositorInput("SBS");
+            awaitNode(browser, "XR Desk WebXR test");
+            require(density(browser) == 200, "New browser did not inherit scale");
+            tapPhoneControl("设置");
+            scrollToSetting("显示大小  125%");
+            args.putInt("percent", 200);
+            resolver.call(InputSettings.URI, "display-scale", "apply", args);
+            await("Maximum scale", () -> density(browser) == 320 && density(glasses) == 320);
+            awaitNode(0, "显示大小  200%");
+            awaitNode(browser, "输入网址");
+            require(taskOnDisplay(task, glasses), "Background task lost at maximum scale");
+            scrollToSetting("恢复默认");
+            tapPhoneControl("恢复默认");
+            tapPhoneControl("应用缩放");
+            await("Both displays reset in place", () -> density(glasses) == 160 && density(browser) == 160);
+            tapPhoneControl("关闭设置");
+            awaitNode(browser, "XR Desk WebXR test");
+            require(density(0) == phoneDpi && density(output) == outputDpi, "Physical density changed");
+            passed("shared glasses density and live virtual display resize");
+        } finally {
+            resolver.call(InputSettings.URI, "display-scale", "apply", original);
+        }
+    }
+
         await("shell created the Desk display", () -> shell("logcat -d -s XRDeskDisplay:I")
                 .contains("shell created display=" + glasses + " width=1920"));
         awaitNode(glasses, "应用");
@@ -322,6 +380,10 @@ public final class WorkspaceChecks extends Instrumentation {
         if ("volume-hud".equals(browserFeature)) {
             int original = mediaVolume();
             try {
+        if ("display-scale".equals(browserFeature)) {
+            checkDisplayScale(outputDisplay);
+            return;
+        }
                 setMediaVolume(original == 9 ? 8 : 9);
                 SystemClock.sleep(700);
                 setMediaVolume(6);

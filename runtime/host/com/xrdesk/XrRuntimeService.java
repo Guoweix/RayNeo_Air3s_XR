@@ -453,6 +453,30 @@ public final class XrRuntimeService extends Service {
         presentOutput();
     }
 
+    static boolean updateDisplayScale() {
+        XrRuntimeService host = outputHost;
+        if (host == null) return false;
+        synchronized (host) {
+            boolean active = false;
+            for (Lease lease : host.composited.values()) {
+                if (lease.logicalDisplay < 0) continue;
+                if (!host.resizeInput(lease.logicalDisplay)) return false;
+                active = true;
+            }
+            return active;
+        }
+    }
+
+    private boolean resizeInput(int id) {
+        try {
+            return displayAssistant != null && displayAssistant.resizeDisplay(id,
+                    160 * PointerSettingsProvider.displayScale / 100);
+        } catch (RemoteException | RuntimeException unavailable) {
+            Log.w(TAG, "Cannot resize compositor input " + id, unavailable);
+            return false;
+        }
+    }
+
     private synchronized void prepareCompositedDisplay(Lease lease) {
         if (findComposited(lease.token, lease.uid) != lease || output == null || lease.logicalDisplay >= 0
                 || displayAssistant == null) return;
@@ -462,6 +486,7 @@ public final class XrRuntimeService extends Service {
         try {
             lease.logicalDisplay = displayAssistant.createDisplay(displayOwner, stereo, surface);
             if (lease.logicalDisplay < 0) error = "无法创建固定 SBS 虚拟显示";
+            else if (PointerSettingsProvider.displayScale != 100) resizeInput(lease.logicalDisplay);
         } catch (RemoteException | RuntimeException failure) {
             Log.w(TAG, "Cannot create trusted compositor input", failure);
             error = "无法创建固定 SBS 虚拟显示";

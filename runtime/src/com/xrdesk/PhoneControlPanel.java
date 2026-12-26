@@ -26,7 +26,7 @@ final class PhoneControlPanel extends FrameLayout {
     final TextView status;
     final LinearLayout controlsSlot;
     private final LinearLayout settingsSlot;
-    final LinearLayout systemSettings, adbSettings, cursorSettings, gestureSettings, audioSettings, headSettings;
+    final LinearLayout systemSettings, adbSettings, cursorSettings, gestureSettings, audioSettings, headSettings, displaySettings;
     static final String DESK_GROUP = "com.xrdesk.settings.GROUP";
     static final String GROUP_ADB = "adb", GROUP_GESTURES = "gestures";
 
@@ -89,6 +89,7 @@ final class PhoneControlPanel extends FrameLayout {
         adbSettings = appendSettingsGroup("无线 ADB");
         audioSettings = appendSettingsGroup("音频输出");
         cursorSettings = appendSettingsGroup("光标控制");
+        displaySettings = appendSettingsGroup("眼镜显示");
         headSettings = appendSettingsGroup("眼镜头部追踪");
         gestureSettings = appendSettingsGroup("手势绑定");
         settingsScroll.addView(settingsSlot, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));

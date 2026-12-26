@@ -146,7 +146,7 @@ final class ShellDisplayAssistant extends IDisplayAssistant.Stub {
             VirtualDisplay display = createVirtualDisplay(stereo, width, surface);
             if (display == null) return -1;
             int id = display.getDisplay().getDisplayId();
-            DisplayLease lease = new DisplayLease(uid, owner, display, id);
+            DisplayLease lease = new DisplayLease(uid, owner, display, id, width);
             try {
                 owner.linkToDeath(lease, 0);
             } catch (RemoteException dead) {
@@ -183,6 +183,19 @@ final class ShellDisplayAssistant extends IDisplayAssistant.Stub {
         return manager.createVirtualDisplay(name, width, RuntimeStereoOutput.EYE_HEIGHT, 160, surface, flags);
     }
 
+    @Override public synchronized boolean resizeDisplay(int displayId, int densityDpi) {
+        if (Binder.getCallingUid() != deskUid) throw new SecurityException("Unexpected display caller");
+        DisplayLease lease = displays.get(displayId);
+        if (lease == null || lease.uid != deskUid || densityDpi < 160 || densityDpi > 320) return false;
+        long identity = Binder.clearCallingIdentity();
+        try {
+            lease.display.resize(lease.width, RuntimeStereoOutput.EYE_HEIGHT, densityDpi);
+            return true;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
     @Override public synchronized void releaseDisplay(int displayId) {
         int uid = authorizedCaller();
         DisplayLease lease = displays.get(displayId);
@@ -199,13 +212,14 @@ final class ShellDisplayAssistant extends IDisplayAssistant.Stub {
         final int uid;
         final IBinder owner;
         final VirtualDisplay display;
-        final int id;
+        final int id, width;
 
-        DisplayLease(int uid, IBinder owner, VirtualDisplay display, int id) {
+        DisplayLease(int uid, IBinder owner, VirtualDisplay display, int id, int width) {
             this.uid = uid;
             this.owner = owner;
             this.display = display;
             this.id = id;
+            this.width = width;
         }
 
         @Override public void binderDied() { release(this); }
