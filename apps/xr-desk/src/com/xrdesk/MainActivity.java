@@ -10,6 +10,8 @@ import android.content.IntentFilter;
 import android.database.ContentObserver;
 import android.graphics.PointF;
 import android.hardware.display.DisplayManager;
+import android.hardware.input.InputManager;
+import android.view.InputDevice;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -69,6 +71,13 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     private boolean takingScreenshot;
     private boolean phoneResumed;
     private boolean autoKeyboard;
+    private boolean externalKeyboard;
+    private final InputManager.InputDeviceListener keyboards = new InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int id) { scanKeyboards(); }
+        @Override public void onInputDeviceChanged(int id) { scanKeyboards(); }
+        @Override public void onInputDeviceRemoved(int id) { scanKeyboards(); }
+    };
+
     private boolean keyboardRequested;
     private boolean restoringNativeEditor;
     private float editorX, editorY;
@@ -222,6 +231,8 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     protected void onResume() {
         super.onResume();
         phoneResumed = true;
+        getSystemService(InputManager.class).registerInputDeviceListener(keyboards, ui);
+        scanKeyboards();
         if (pendingDrawer && displayGranted) bringDesktop();
         globalSettings.resume();
         if (fixedSbs && runtime != null && displayGranted && session.isDrawerVisible()) {
@@ -240,6 +251,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
     @Override
     protected void onPause() {
         getContentResolver().unregisterContentObserver(accessibilityObserver);
+        getSystemService(InputManager.class).unregisterInputDeviceListener(keyboards);
         phoneResumed = false;
         globalSettings.pause();
         updateGyroListening();
@@ -719,7 +731,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         int focusFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
         // Terminals may request an IME without exposing an editable accessibility node.
-        boolean keepFocus = ready || (autoKeyboard && targetDisplayId > 0 && !settingsOpen);
+        boolean keepFocus = ready || (allowEditorIme() && targetDisplayId > 0 && !settingsOpen);
         getWindow().setFlags(keepFocus && phoneResumed ? focusFlags : 0, focusFlags);
     }
 
@@ -728,13 +740,36 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         if (focused && settingsOpen) updateKeyboardMode();
     }
 
+    private void scanKeyboards() {
+        if (Build.VERSION.SDK_INT < 34) return;
+        boolean found = false;
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d != null && d.isExternal() && !d.isVirtual() && d.isEnabled()
+                    && d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                found = true;
+                break;
+            }
+        }
+        if (found == externalKeyboard) return;
+        externalKeyboard = found;
+        updateInputButton();
+        updateKeyboardMode();
+    }
+
+    private boolean allowEditorIme() {
+        return autoKeyboard || externalKeyboard;
+    }
+
     private void updateKeyboardMode() {
+        XrInputService service = XrInputService.get();
+        if (service != null) service.setCandidateDisplay(phoneResumed && !settingsOpen
+                && externalKeyboard ? targetDisplayId : -1);
         // Releasing SHOW_MODE_HIDDEN before settings takes focus can reopen
         // the previous glasses editor's keyboard over the settings page.
         if (settingsOpen && phoneResumed && targetDisplayId > 0 && !hasWindowFocus()) return;
-        XrInputService service = XrInputService.get();
         if (service != null) service.deferSoftKeyboard(phoneResumed && !settingsOpen
-                && targetDisplayId > 0 && !autoKeyboard && !keyboardRequested);
+                && targetDisplayId > 0 && !allowEditorIme() && !keyboardRequested);
     }
 
     private void clearInputSelection() {
@@ -811,7 +846,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
         float x = editorX;
         float y = editorY;
         restoringNativeEditor = true;
-        keyboardRequested = !autoKeyboard;
+        keyboardRequested = !allowEditorIme();
         updateKeyboardMode();
         Log.i(TAG, "Requesting system keyboard for the original editor on display " + display);
         Runnable cancel = new Runnable() {
@@ -976,7 +1011,7 @@ public class MainActivity extends Activity implements RecoveryProvider.Listener 
 
     private void handleBack() {
         XrInputService input = XrInputService.get();
-        if (autoKeyboard && targetDisplayId > 0 && input != null && input.phoneKeyboardVisible()) {
+        if (allowEditorIme() && targetDisplayId > 0 && input != null && input.phoneKeyboardVisible()) {
             // Android consumes Back in the visible IME before the app. Toggling
             // SHOW_MODE_HIDDEN here would restore the pending show request.
             input.globalBack();

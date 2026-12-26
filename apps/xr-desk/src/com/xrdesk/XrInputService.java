@@ -53,6 +53,16 @@ public class XrInputService extends AccessibilityService {
     private WindowManager.LayoutParams cursorParams;
     private int cursorDisplayId = -1;
     private Integer previousKeyboardMode;
+    private ImeCandidateStrip strip;
+    private int stripDisplay = -1;
+
+    void setCandidateDisplay(int display) {
+        if (android.os.Build.VERSION.SDK_INT < 34 || stripDisplay == display) return;
+        if (strip != null) strip.stop();
+        stripDisplay = display;
+        strip = display > 0 ? new ImeCandidateStrip(this, display) : null;
+        if (strip != null) strip.refresh();
+    }
 
     public static XrInputService get() {
         return instance;
@@ -94,6 +104,7 @@ public class XrInputService extends AccessibilityService {
     @Override
     public boolean onUnbind(Intent intent) {
         if (AccessibilityRecovery.isEnabled(this)) AccessibilityRecovery.recordConnection(this, false);
+        setCandidateDisplay(-1);
         deferSoftKeyboard(false);
         pairingPanel.close();
         WorkspaceSession.get(this).clearMotionAndPreviews();
@@ -120,6 +131,7 @@ public class XrInputService extends AccessibilityService {
                 promptPackage = component.getPackageName();
             }
         }
+        if (strip != null) strip.refresh();
         pairingPanel.refresh();
         MainActivity controls = WorkspaceSession.get(this).controls;
         if (controls != null) controls.glassesFocusChanged();

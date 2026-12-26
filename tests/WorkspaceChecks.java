@@ -54,6 +54,7 @@ public final class WorkspaceChecks extends Instrumentation {
     private String bindingPhase;
     private String gyroPhase;
     private boolean imuChecks;
+    private boolean candidatesOnly;
     private boolean inputOnly;
     private boolean fixedSbs;
     private int originalImePolicy = -1;
@@ -66,6 +67,7 @@ public final class WorkspaceChecks extends Instrumentation {
         workspaceGesturesOnly = args != null && "true".equals(args.getString("workspaceGesturesOnly"));
         backHelperOnly = args != null && "true".equals(args.getString("backHelperOnly"));
         imuChecks = args != null && "true".equals(args.getString("imuChecks"));
+        candidatesOnly = args != null && "true".equals(args.getString("candidatesOnly"));
         inputOnly = args != null && "true".equals(args.getString("inputOnly"));
         fixedSbs = args != null && "true".equals(args.getString("fixedSbs"));
         browserDefaults = args != null && "true".equals(args.getString("browserDefaults"));
@@ -129,7 +131,8 @@ public final class WorkspaceChecks extends Instrumentation {
                 return;
             }
             if (inputOnly) {
-                checkInputScenarios();
+                if (candidatesOnly) checkCandidates();
+                else checkInputScenarios();
                 restoreImePolicy();
                 result.putString("stream", "\nXR Desk emulator checks passed.\n");
                 finish(Activity.RESULT_OK, result);
@@ -310,9 +313,6 @@ public final class WorkspaceChecks extends Instrumentation {
         return Integer.parseInt(volume.group(1));
     }
 
-    private void checkFixedSbs(int outputDisplay) throws Exception {
-        glasses = compositorInput("mono");
-        require(glasses > 0, "Desk virtual display missing");
     private int density(int display) {
         android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
         getTargetContext().getSystemService(DisplayManager.class).getDisplay(display).getRealMetrics(metrics);
@@ -371,19 +371,22 @@ public final class WorkspaceChecks extends Instrumentation {
         }
     }
 
+    private void checkFixedSbs(int outputDisplay) throws Exception {
+        glasses = compositorInput("mono");
+        require(glasses > 0, "Desk virtual display missing");
         await("shell created the Desk display", () -> shell("logcat -d -s XRDeskDisplay:I")
                 .contains("shell created display=" + glasses + " width=1920"));
         awaitNode(glasses, "应用");
         await("first frame on the physical output", () ->
                 shell("logcat -d -s XrRuntime:I").contains("compositor frame selected stereo=false"));
         SystemClock.sleep(1500);
-        if ("volume-hud".equals(browserFeature)) {
-            int original = mediaVolume();
-            try {
         if ("display-scale".equals(browserFeature)) {
             checkDisplayScale(outputDisplay);
             return;
         }
+        if ("volume-hud".equals(browserFeature)) {
+            int original = mediaVolume();
+            try {
                 setMediaVolume(original == 9 ? 8 : 9);
                 SystemClock.sleep(700);
                 setMediaVolume(6);
@@ -783,6 +786,29 @@ public final class WorkspaceChecks extends Instrumentation {
                 && findNode(0, label).isChecked() == enabled);
         tapPhoneControl("返回触控板");
         awaitNode(0, "XR 触控板");
+    }
+
+    private void checkCandidates() throws Exception {
+        awaitImeAllowed();
+        launchFromGrid("XR Alpha");
+        await("workspace transition complete", () -> onMain(() -> !session.isTransitioning()));
+        automation.waitForIdle(800, 5000);
+        await("editable field", () -> findEditableOnGlasses() != null);
+        findEditableOnGlasses().performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        await("focused external editor", () -> findEditableOnGlasses() != null
+                && findEditableOnGlasses().isFocused());
+        await("fixture input connection", () ->
+                shell("dumpsys input_method").contains("packageName=com.xrdesk.test.alpha"));
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_TYPE_NI\n"));
+        await("candidate overlay", () -> shell("dumpsys window windows").contains("XR Desk IME"));
+        // Allow the second key and a throttled IME frame to reach the compositor.
+        SystemClock.sleep(1200);
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_PICK_FIRST\n"));
+        await("candidate committed", () -> findEditableOnGlasses() != null
+                && findEditableOnGlasses().getText().toString().contains("你"));
+        await("strip dismissed", () -> !shell("dumpsys window windows").contains("XR Desk IME"));
+        sendStatus(Activity.RESULT_OK, bundle("XRDESK_COMMITTED\n"));
+        passed("external keyboard selection committed to glasses editor");
     }
 
     private void checkAutoKeyboard() throws Exception {

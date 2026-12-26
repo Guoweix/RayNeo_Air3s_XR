@@ -22,6 +22,7 @@ device() {
 }
 
 BROWSER_ONLY="${XRDESK_BROWSER_ONLY:-false}"
+if [[ "${XRDESK_CANDIDATES_ONLY:-false}" == true ]]; then XRDESK_INPUT_ONLY=true; fi
 FIXED_SBS_ONLY="${XRDESK_FIXED_SBS_ONLY:-false}"
 if [[ "${XRDESK_IMU_CHECKS:-false}" == true || "${XRDESK_BROWSER_DEFAULTS:-false}" == true \
         || "${XRDESK_BOOKMARK_CHECKS:-false}" == true || -n "${XRDESK_BROWSER_FEATURE:-}" ]]; then
@@ -129,6 +130,7 @@ cleanup_emulator_tests() {
     fi
 }
 trap cleanup_emulator_tests EXIT
+if [[ "${XRDESK_CANDIDATES_ONLY:-false}" == true ]]; then source "$PROJECT/tests/ime/setup.sh"; fi
 if [[ "${XRDESK_INPUT_ONLY:-false}" == true ]]; then
     device shell am force-stop com.xrdesk
     device logcat -c
@@ -167,6 +169,7 @@ if [[ -n "${XRDESK_BROWSER_FEATURE:-}" ]]; then
 fi
 run_checks() {
     device shell am instrument -w --no-hidden-api-checks -e inputOnly "${XRDESK_INPUT_ONLY:-false}" \
+        -e candidatesOnly "${XRDESK_CANDIDATES_ONLY:-false}" \
         -e browserDefaults "${XRDESK_BROWSER_DEFAULTS:-false}" \
         "${browser_feature_args[@]}" \
         -e workspaceGesturesOnly "${XRDESK_WORKSPACE_GESTURES_ONLY:-false}" \
@@ -223,6 +226,20 @@ run_checks() {
             XRDESK_FIXED_SBS_STOP_RECORD)
                 device emu screenrecord stop | tr -d '\r' | grep -qx OK
                 device shell 'echo stopped > /data/local/tmp/xrdesk-fixed-sbs-recording'
+                ;;
+            XRDESK_TYPE_NI)
+                keyboard_key 49
+                sleep 0.4
+                keyboard_key 23
+                ;;
+            XRDESK_COMMITTED)
+                capture_candidates committed
+                ;;
+            XRDESK_PICK_FIRST)
+                capture_candidates glasses
+                device exec-out screencap -p > "$OUT/candidates/phone.png"
+                keyboard_key 2
+                python3 "$PROJECT/tests/ime/compare.py" "$OUT/candidates"
                 ;;
             XRDESK_BACK_HELPER_START)
                 bash "$PROJECT/apps/xr-desk/back-helper.sh" -s "$SERIAL"
