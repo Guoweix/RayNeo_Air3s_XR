@@ -171,15 +171,16 @@ final class RuntimeClient {
                     if (immersive && next >= 0) {
                         pose = host.pose(token);
                         if (display != next || stereo != nextStereo) {
+                            GlassesDisplayProfile fallback = GlassesDisplayProfile.V7_DEFAULT;
                             profile = "{\"eyeWidth\":" + state.getInt("eyeWidth")
                                     + ",\"eyeHeight\":" + state.getInt("eyeHeight")
-                                    + ",\"eyeOffset\":" + state.getFloat("eyeOffset", 0.032f)
+                                    + ",\"eyeOffset\":" + state.getFloat("eyeOffset", fallback.eyeOffsetMeters)
                                     + ",\"profileId\":" + org.json.JSONObject.quote(
-                                            state.getString("profileId", GlassesDisplayProfile.ID))
+                                            state.getString("profileId", fallback.id))
                                     + ",\"horizontalFovDegrees\":" + state.getFloat(
-                                            "horizontalFovDegrees", GlassesDisplayProfile.HORIZONTAL_FOV)
+                                            "horizontalFovDegrees", fallback.horizontalFovDegrees)
                                     + ",\"verticalFovDegrees\":" + state.getFloat(
-                                            "verticalFovDegrees", GlassesDisplayProfile.VERTICAL_FOV)
+                                            "verticalFovDegrees", fallback.verticalFovDegrees)
                                     + ",\"calibrated\":" + state.getBoolean("calibrated") + "}";
                         }
                     } else {

@@ -4,17 +4,17 @@ package com.xrdesk;
 final class HeadPoseBridge {
     static final HeadPoseBridge INSTANCE = new HeadPoseBridge();
     private final FakePoseSource fake = new FakePoseSource();
-    private HeadPoseSource usb;
+    private XrDeviceDriver.Tracker tracker;
     private HeadPoseSource.Sample zero;
 
     private HeadPoseBridge() {}
 
-    synchronized void attach(HeadPoseSource source) {
-        usb = source;
+    synchronized void attach(XrDeviceDriver.Tracker source) {
+        tracker = source;
     }
 
-    synchronized void detach(HeadPoseSource source) {
-        if (usb == source) usb = null;
+    synchronized void detach(XrDeviceDriver.Tracker source) {
+        if (tracker == source) tracker = null;
     }
 
     synchronized void inject(float yaw, float pitch, float roll) {
@@ -34,18 +34,16 @@ final class HeadPoseBridge {
 
     private HeadPoseSource.Sample latest() {
         HeadPoseSource.Sample sample = fake.latest();
-        return sample != null || usb == null ? sample : usb.latest();
+        return sample != null || tracker == null ? sample : tracker.latest();
     }
 
     synchronized String tracking(String operation) {
-        if (!(usb instanceof UsbImuPoseSource) || usb.latest() == null) return "等待眼镜头部追踪";
-        UsbImuPoseSource source = (UsbImuPoseSource) usb;
+        if (tracker == null || tracker.latest() == null) return "等待眼镜头部追踪";
         if ("recenter".equals(operation)) recenter();
         if ("reset".equals(operation)) {
-            source.relearn = true;
-            return "重新学习磁场中";
+            return tracker.requestMagneticRelearn() ? "重新学习磁场中" : "当前设备不支持磁场辅助";
         }
-        return source.tracking;
+        return tracker.status();
     }
 
     synchronized void logStatus() {

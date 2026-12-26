@@ -14,7 +14,10 @@ import android.util.Log;
 import com.rayneo.imu.XrProtocol;
 import com.rayneo.imu.XrHidReports;
 
-final class UsbImuPoseSource implements HeadPoseSource {
+import java.util.function.Function;
+
+final class UsbImuPoseSource implements XrDeviceDriver.Tracker {
+    private final Function<UsbManager, UsbDevice> findDevice;
     private static final String TAG = "XRDeskImu";
     private static final long SAMPLE_TIMEOUT_NS = 2_000_000_000L;
     private final Context context;
@@ -23,10 +26,11 @@ final class UsbImuPoseSource implements HeadPoseSource {
     private volatile boolean enabled;
     private Thread worker;
     private Integer permissionRequestedFor;
-    volatile String tracking = "等待眼镜";
-    volatile boolean relearn;
+    private volatile String tracking = "等待眼镜";
+    private volatile boolean relearn;
 
-    UsbImuPoseSource(Context context) {
+    UsbImuPoseSource(Context context, Function<UsbManager, UsbDevice> findDevice) {
+        this.findDevice = findDevice;
         this.context = context.getApplicationContext();
         manager = context.getSystemService(UsbManager.class);
     }
@@ -38,7 +42,14 @@ final class UsbImuPoseSource implements HeadPoseSource {
                 ? current : null;
     }
 
-    synchronized void start() {
+    @Override public String status() { return tracking; }
+
+    @Override public boolean requestMagneticRelearn() {
+        relearn = true;
+        return true;
+    }
+
+    @Override public synchronized void start() {
         enabled = true;
         if (manager == null || worker != null) return;
         worker = new Thread(new Runnable() {
@@ -50,7 +61,7 @@ final class UsbImuPoseSource implements HeadPoseSource {
         worker.start();
     }
 
-    synchronized void stop() {
+    @Override public synchronized void stop() {
         enabled = false;
         sample = null;
         if (worker != null) worker.interrupt();
@@ -60,7 +71,7 @@ final class UsbImuPoseSource implements HeadPoseSource {
         try {
             while (enabled && !Thread.currentThread().isInterrupted()) {
                 try {
-                    UsbDevice device = findGlasses();
+                    UsbDevice device = findDevice.apply(manager);
                     if (device == null) {
                         permissionRequestedFor = null;
                     } else if (manager.hasPermission(device)) {
@@ -82,15 +93,6 @@ final class UsbImuPoseSource implements HeadPoseSource {
                 if (enabled) start();
             }
         }
-    }
-
-    private UsbDevice findGlasses() {
-        for (UsbDevice device : manager.getDeviceList().values()) {
-            if (device.getVendorId() == XrProtocol.VID && device.getProductId() == XrProtocol.PID) {
-                return device;
-            }
-        }
-        return null;
     }
 
     private void requestPermission(UsbDevice device) {

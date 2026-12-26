@@ -2,6 +2,8 @@
 
 Desk 的 `com.xrdesk:runtime` 进程运行 XrRuntimeService、RuntimeOutputActivity 和光标设置服务。构建脚本只向 Desk 编入 runtime/host 与雷鸟驱动。浏览器使用 runtime/src 和 runtime/aidl，使用同一签名，声明 XR_RUNTIME 权限并在 queries 中声明 com.xrdesk。
 
+眼镜驱动按厂商组织并随 Desk 集成。每个驱动均提供 SBS 模式切换和 IMU 头部追踪。当前雷鸟路径已接入[设备接口](RUNTIME-DEVICES.md)，客户端继续使用协议 v7。
+
 ## 客户端生命周期
 
 从手机控制 Activity 创建 RuntimeClient，传入 Listener。在 target 回调中按显示 ID 附着内容。负数意味着目标暂时不可用，应暂停渲染。合成会话按 outputGeneration 重新获取 Surface，释放旧引用。结束会话调用 close。宿主完成异步显示模式恢复后解除绑定。

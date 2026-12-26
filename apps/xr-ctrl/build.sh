@@ -23,7 +23,7 @@ echo "[1/6] aapt2 link (manifest -> binary + R.java)"
     --java "$OUT/gen"
 
 echo "[2/6] javac (Java 8 target, against android.jar)"
-find "$PROJ/src" "$ROOT/drivers/rayneo/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
+find "$PROJ/src" "$ROOT/drivers/rayneo/src/com/rayneo" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac \
     -source 1.8 -target 1.8 \
     -bootclasspath "$BT/core-lambda-stubs.jar:$AJAR" \

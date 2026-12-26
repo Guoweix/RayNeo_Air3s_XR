@@ -17,18 +17,7 @@ import com.rayneo.imu.XrProtocol;
 final class GlassesDisplayMode {
     private GlassesDisplayMode() {}
 
-    static boolean switchTo(Context context, boolean stereo) {
-        UsbManager usb = context.getSystemService(UsbManager.class);
-        if (usb == null) return false;
-        for (UsbDevice device : usb.getDeviceList().values()) {
-            if (device.getVendorId() == XrProtocol.VID && device.getProductId() == XrProtocol.PID) {
-                return sendMode(context, usb, device, stereo);
-            }
-        }
-        return false;
-    }
-
-    private static boolean sendMode(Context context, UsbManager usb, UsbDevice device, boolean stereo) {
+    static boolean sendMode(Context context, UsbManager usb, UsbDevice device, boolean stereo) {
         if (!usb.hasPermission(device)) {
             Intent result = new Intent("com.xrdesk.DISPLAY_MODE_PERMISSION").setPackage(context.getPackageName());
             usb.requestPermission(device, PendingIntent.getBroadcast(context, device.getDeviceId(),

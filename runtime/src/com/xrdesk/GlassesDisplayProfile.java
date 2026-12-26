@@ -1,16 +1,33 @@
 package com.xrdesk;
 
+/** Immutable optics. Actual eye buffer dimensions come from the current display or compositor. */
 final class GlassesDisplayProfile {
-    static final String ID = "rayneo-air-3s-pro";
-    private static final double EYE_ASPECT = 1920.0 / 1080;
+    // Keep the original v7 fallback for clients receiving an incomplete target.
+    // The 46 degree specification has no axis, so treat it as diagonal until measured.
+    static final GlassesDisplayProfile V7_DEFAULT = estimated(
+            "rayneo-air-3s-pro", 1920, 1080, 46, 0.032f);
 
-    // The published 46 degrees has no specified axis. Estimate a symmetric
-    // frustum for both eyes by treating it as diagonal until measured.
-    private static final double DIAGONAL_TANGENT = Math.tan(Math.toRadians(46 / 2.0));
-    private static final double VERTICAL_TANGENT = DIAGONAL_TANGENT / Math.hypot(EYE_ASPECT, 1);
-    static final float HORIZONTAL_FOV = (float) Math.toDegrees(2 * Math.atan(VERTICAL_TANGENT * EYE_ASPECT));
-    static final float VERTICAL_FOV = (float) Math.toDegrees(2 * Math.atan(VERTICAL_TANGENT));
-    static final boolean CALIBRATED = false;
+    final String id;
+    final float horizontalFovDegrees;
+    final float verticalFovDegrees;
+    final float eyeOffsetMeters;
+    final boolean calibrated;
 
-    private GlassesDisplayProfile() {}
+    GlassesDisplayProfile(String id, float horizontalFovDegrees, float verticalFovDegrees,
+            float eyeOffsetMeters, boolean calibrated) {
+        this.id = id;
+        this.horizontalFovDegrees = horizontalFovDegrees;
+        this.verticalFovDegrees = verticalFovDegrees;
+        this.eyeOffsetMeters = eyeOffsetMeters;
+        this.calibrated = calibrated;
+    }
+
+    static GlassesDisplayProfile estimated(String id, int width, int height,
+            double diagonalDegrees, float eyeOffsetMeters) {
+        double aspect = (double) width / height;
+        double vertical = Math.tan(Math.toRadians(diagonalDegrees / 2)) / Math.hypot(aspect, 1);
+        return new GlassesDisplayProfile(id,
+                (float) Math.toDegrees(2 * Math.atan(vertical * aspect)),
+                (float) Math.toDegrees(2 * Math.atan(vertical)), eyeOffsetMeters, false);
+    }
 }

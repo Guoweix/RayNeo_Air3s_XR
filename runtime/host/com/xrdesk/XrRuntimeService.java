@@ -40,13 +40,12 @@ public final class XrRuntimeService extends Service {
     private int outputGeneration;
     private boolean preparingOutput;
     private final Runnable releaseIdleOutput = this::finishCompositedSession;
-    private UsbImuPoseSource imu;
+    private final XrDeviceDriver driver = new RayNeoDeviceDriver();
+    private XrDeviceDriver.Tracker imu;
     private boolean switching;
     private boolean restoring;
     private Boolean originalStereo;
     private int stableId = -1;
-    private long stableSince;
-    private long deadline;
     private String observedDisplay;
     private final DisplayManager.DisplayListener displayObserver = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) { observeDisplay(); }
@@ -306,14 +305,15 @@ public final class XrRuntimeService extends Service {
         return null;
     }
 
-    private static void putEyeProfile(Bundle state, int eyeWidth, int eyeHeight) {
+    private void putEyeProfile(Bundle state, int eyeWidth, int eyeHeight) {
+        GlassesDisplayProfile profile = driver.profile();
         state.putInt("eyeWidth", eyeWidth);
         state.putInt("eyeHeight", eyeHeight);
-        state.putFloat("eyeOffset", 0.032f);
-        state.putString("profileId", GlassesDisplayProfile.ID);
-        state.putFloat("horizontalFovDegrees", GlassesDisplayProfile.HORIZONTAL_FOV);
-        state.putFloat("verticalFovDegrees", GlassesDisplayProfile.VERTICAL_FOV);
-        state.putBoolean("calibrated", GlassesDisplayProfile.CALIBRATED);
+        state.putFloat("eyeOffset", profile.eyeOffsetMeters);
+        state.putString("profileId", profile.id);
+        state.putFloat("horizontalFovDegrees", profile.horizontalFovDegrees);
+        state.putFloat("verticalFovDegrees", profile.verticalFovDegrees);
+        state.putBoolean("calibrated", profile.calibrated);
     }
 
     private Lease findComposited(IBinder token, int uid) {
@@ -574,8 +574,7 @@ public final class XrRuntimeService extends Service {
                         failSwitch("无法切换眼镜显示模式", stereo);
                     } else {
                         observedDisplay = null;
-                        deadline = SystemClock.uptimeMillis() + 15_000;
-                        waitForDisplay(stereo);
+                        waitForDisplay(stereo, new DisplayModeWait(SystemClock.uptimeMillis()));
                     }
                 }
             });
@@ -591,23 +590,21 @@ public final class XrRuntimeService extends Service {
 
     private boolean sendMode(boolean stereo) {
         try {
-            return GlassesDisplayMode.switchTo(this, stereo);
+            return driver.requestStereo(this, stereo);
         } catch (RuntimeException failure) {
-            Log.w(TAG, "USB display-mode command failed", failure);
+            Log.w(TAG, "Display-mode command failed", failure);
             return false;
         }
     }
 
-    private synchronized void waitForDisplay(boolean stereo) {
+    private synchronized void waitForDisplay(boolean stereo, DisplayModeWait wait) {
         Display display = findGlasses(this);
         recordDisplay(display);
         int id = display != null && isStereo(display) == stereo ? display.getDisplayId() : -1;
-        long now = SystemClock.uptimeMillis();
-        if (id != stableId) stableSince = now;
-        stableId = id;
-        if (id >= 0 && now - stableSince >= 500) finishSwitch(display);
-        else if (now >= deadline) failSwitch("等待眼镜显示模式超时", stereo);
-        else handler.postDelayed(() -> waitForDisplay(stereo), 100);
+        DisplayModeWait.Result result = wait.observe(id, SystemClock.uptimeMillis());
+        if (result == DisplayModeWait.Result.READY) finishSwitch(display);
+        else if (result == DisplayModeWait.Result.TIMED_OUT) failSwitch("等待眼镜显示模式超时", stereo);
+        else handler.postDelayed(() -> waitForDisplay(stereo, wait), 100);
     }
 
     private void recordDisplay(Display display) {
@@ -726,7 +723,7 @@ public final class XrRuntimeService extends Service {
 
     private void startTracking() {
         stopTracking();
-        imu = new UsbImuPoseSource(this);
+        imu = driver.createTracker(this);
         HeadPoseBridge.INSTANCE.attach(imu);
         if (!PhoneGyroMouse.isEmulator()) imu.start();
     }
@@ -751,8 +748,8 @@ public final class XrRuntimeService extends Service {
         return null;
     }
 
-    static boolean isStereo(Display display) {
+    private boolean isStereo(Display display) {
         Display.Mode mode = display.getMode();
-        return mode.getPhysicalWidth() >= 3 * mode.getPhysicalHeight();
+        return driver.isStereo(mode.getPhysicalWidth(), mode.getPhysicalHeight());
     }
 }
